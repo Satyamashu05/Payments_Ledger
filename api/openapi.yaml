@@ -1,0 +1,79 @@
+openapi: 3.1.0
+
+info:
+  title: Payments Ledger API
+  version: 1.0.0
+  description: |
+    Multi-tenant wallet ledger for businesses.
+    - All amounts are integers in paise (₹1 = 100 paise). INR only.
+    - Every request sends the tenant's API key as `Authorization: Bearer <key>`.
+    - A tenant can only see its own wallets; another tenant's wallet returns 404.
+
+servers:
+  - url: http://localhost:8081
+    description: Local run (port 8080 is already used by Jenkins)
+
+security:
+  - tenantApiKey: []
+
+components:
+  securitySchemes:
+    tenantApiKey:
+      type: http
+      scheme: bearer
+      description: The tenant's API key. Only its SHA-256 hash is stored in the database.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: A unique ID chosen by the client for this operation, e.g. a UUID.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+  
+  schemas:
+    AmountPaise:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 100000000
+      description: Amount in paise. At most ₹10,00,000 per operation.
+
+    CreateWalletRequest:
+      type: object
+      additionalProperties: false
+      required: [externalRef]
+      properties:
+        externalRef:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The tenant's own ID for this customer, e.g. "cust-1042". Unique per tenant.
+
+    TopUpRequest:
+      type: object
+      additionalProperties: false
+      required: [walletId, amountPaise]
+      properties:
+        walletId:
+          type: integer
+          format: int64
+        amountPaise:
+          $ref: '#/components/schemas/AmountPaise'
+
+    TransferRequest:
+      type: object
+      additionalProperties: false
+      required: [fromWalletId, toWalletId, amountPaise]
+      properties:
+        fromWalletId:
+          type: integer
+          format: int64
+        toWalletId:
+          type: integer
+          format: int64
+        amountPaise:
+          $ref: '#/components/schemas/AmountPaise'
