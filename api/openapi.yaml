@@ -77,3 +77,215 @@ components:
           format: int64
         amountPaise:
           $ref: '#/components/schemas/AmountPaise'
+    
+    
+    Wallet:
+      type: object
+      required: [id, externalRef, balancePaise, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        externalRef:
+          type: string
+        balancePaise:
+          type: integer
+          format: int64
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+
+    Entry:
+      type: object
+      required: [accountId, accountKind, amountPaise]
+      properties:
+        accountId:
+          type: integer
+          format: int64
+        accountKind:
+          type: string
+          enum: [WALLET, SETTLEMENT, FEE]
+        amountPaise:
+          type: integer
+          format: int64
+          description: Positive = money in (credit), negative = money out (debit).
+
+    Transaction:
+      type: object
+      required: [id, kind, idempotencyKey, amountPaise, feePaise, entries, appVersion, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [TOPUP, TRANSFER, ADJUSTMENT]
+        idempotencyKey:
+          type: string
+        amountPaise:
+          $ref: '#/components/schemas/AmountPaise'
+        feePaise:
+          type: integer
+          format: int64
+          minimum: 0
+        entries:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/Entry'
+        appVersion:
+          type: string
+          description: Git commit of the app version that wrote this transaction.
+        createdAt:
+          type: string
+          format: date-time
+
+    Problem:
+      type: object
+      required: [title, status, code]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+          enum:
+            - VALIDATION_FAILED
+            - UNAUTHORIZED
+            - WALLET_NOT_FOUND
+            - SAME_WALLET
+            - INSUFFICIENT_FUNDS
+            - IDEMPOTENCY_KEY_REUSED
+            - RATE_LIMITED
+  
+  responses:
+    TransactionCreated:
+      description: Money moved. Also returned, unchanged, when a request is repeated with the same Idempotency-Key.
+      headers:
+        Idempotent-Replayed:
+          description: true if this is a repeat of an earlier request and no money moved this time.
+          schema:
+            type: boolean
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Transaction'
+
+    Error:
+      description: The request failed. See `code` in the body for the reason.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    RateLimited:
+      description: The tenant sent too many requests too fast.
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again.
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+
+paths:
+  /v1/wallets:
+    post:
+      operationId: createWallet
+      summary: Create a wallet for one of the tenant's customers
+      description: If a wallet with this externalRef already exists, it is returned unchanged (200).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWalletRequest'
+      responses:
+        '201':
+          description: Wallet created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+        '200':
+          description: Wallet already existed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/wallets/{walletId}:
+    get:
+      operationId: getWallet
+      summary: Get a wallet and its current balance
+      parameters:
+        - name: walletId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: The wallet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/topups:
+    post:
+      operationId: createTopUp
+      summary: Add money to a wallet from the tenant's settlement account (no fee)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TopUpRequest'
+      responses:
+        '201': { $ref: '#/components/responses/TransactionCreated' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/transfers:
+    post:
+      operationId: createTransfer
+      summary: Move money between two wallets of the same tenant
+      description: |
+        The sender pays amount + fee, where fee = floor(amount × fee_bps / 10000).
+        The fee goes to the tenant's FEE account. All accounts involved are
+        locked in ascending ID order inside one database transaction.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+      responses:
+        '201': { $ref: '#/components/responses/TransactionCreated' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
