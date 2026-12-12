@@ -1,0 +1,5 @@
+- name: Deploy the Payments Ledger to Kubernetes
+  hosts: local
+  gather_facts: false
+  roles:
+    - app

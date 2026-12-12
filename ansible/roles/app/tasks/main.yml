@@ -1,0 +1,42 @@
+- name: Create the namespace
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_dir }}/namespace.yaml"
+
+- name: Check whether the Postgres credentials Secret already exists
+  kubernetes.core.k8s_info:
+    kind: Secret
+    namespace: "{{ app_namespace }}"
+    name: postgres-credentials
+  register: pg_secret
+
+- name: Create the Postgres credentials Secret with a random password (first run only)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: postgres-credentials
+        namespace: "{{ app_namespace }}"
+      type: Opaque
+      stringData:
+        POSTGRES_USER: ledger
+        POSTGRES_DB: ledger
+        POSTGRES_PASSWORD: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
+  when: pg_secret.resources | length == 0
+  no_log: true
+
+- name: Deploy Postgres (StatefulSet + Service) and wait until it is ready
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_dir }}/postgres.yaml"
+    wait: true
+    wait_timeout: 300
+
+- name: Deploy the ledger API (Deployment + Service) and wait for the rollout
+  kubernetes.core.k8s:
+    state: present
+    template: app.yaml.j2
+    wait: true
+    wait_timeout: 300

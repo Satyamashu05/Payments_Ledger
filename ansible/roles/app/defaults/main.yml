@@ -1,0 +1,7 @@
+app_namespace: ledger
+app_image: payments-ledger
+app_tag: local
+app_version: "0.0.1-dev"
+app_commit: "{{ app_tag }}"
+app_replicas: 2
+k8s_dir: "{{ playbook_dir }}/../k8s"
