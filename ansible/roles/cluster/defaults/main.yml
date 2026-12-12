@@ -1,0 +1,2 @@
+minikube_memory_mb: 10240
+minikube_cpus: 8

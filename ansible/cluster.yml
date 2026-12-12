@@ -1,0 +1,5 @@
+- name: Make sure the Kubernetes cluster is running
+  hosts: local
+  gather_facts: false
+  roles:
+    - cluster

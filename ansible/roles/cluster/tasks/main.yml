@@ -1,0 +1,20 @@
+- name: Check whether minikube is already running
+  ansible.builtin.command: minikube status
+  register: minikube_status
+  changed_when: false
+  failed_when: false
+
+- name: Start minikube (only if it is not running)
+  ansible.builtin.command: >-
+    minikube start --driver=docker
+    --memory={{ minikube_memory_mb }} --cpus={{ minikube_cpus }}
+  when: minikube_status.rc != 0
+
+- name: Read the list of minikube add-ons
+  ansible.builtin.command: minikube addons list -o json
+  register: minikube_addons
+  changed_when: false
+
+- name: Enable metrics-server (needed by the HPA)
+  ansible.builtin.command: minikube addons enable metrics-server
+  when: (minikube_addons.stdout | from_json)['metrics-server'].Status != 'enabled'
