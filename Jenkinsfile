@@ -32,7 +32,8 @@ pipeline {
             }
         }
 
-        stage('Unit tests') {
+        // Unit tests, Testcontainers integration tests (real Postgres) and concurrency tests.
+        stage('Tests') {
             steps {
                 dir('app') {
                     sh './mvnw -B test'
@@ -48,6 +49,24 @@ pipeline {
         stage('Docker build') {
             steps {
                 sh 'docker build -t payments-ledger:$IMAGE_TAG app'
+            }
+        }
+
+        // Scan the image before it leaves this machine. Fails the build on any CRITICAL
+        // vulnerability that has a fix available. Trivy is pinned to 0.69.3 by digest:
+        // 0.69.4-0.69.6 and "latest" were compromised in a supply-chain attack (March 2026).
+        stage('Trivy scan') {
+            environment {
+                TRIVY = 'aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c'
+            }
+            steps {
+                sh '''
+                    TRIVY_RUN="docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache $TRIVY image --quiet --ignore-unfixed"
+                    echo "--- Report: HIGH and CRITICAL (for information) ---"
+                    $TRIVY_RUN --severity HIGH,CRITICAL --exit-code 0 payments-ledger:$IMAGE_TAG
+                    echo "--- Gate: fail on CRITICAL ---"
+                    $TRIVY_RUN --severity CRITICAL --exit-code 1 payments-ledger:$IMAGE_TAG
+                '''
             }
         }
 

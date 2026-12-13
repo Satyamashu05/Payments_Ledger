@@ -24,10 +24,23 @@ public class MoneyController {
                                              @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                              @RequestBody TopUpRequest request) {
         requireIdempotencyKey(idempotencyKey);
-        Transaction transaction = ledger.topUp(tenantId, idempotencyKey, request);
+        return created(ledger.topUp(tenantId, idempotencyKey, request));
+    }
+
+    @PostMapping("/v1/transfers")
+    public ResponseEntity<Transaction> transfer(@RequestAttribute("tenantId") long tenantId,
+                                                @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+                                                @RequestBody TransferRequest request) {
+        requireIdempotencyKey(idempotencyKey);
+        return created(ledger.transfer(tenantId, idempotencyKey, request));
+    }
+
+    // 201 + the transaction. "Idempotent-Replayed: true" means this repeats an earlier request
+    // and no money moved this time.
+    private static ResponseEntity<Transaction> created(LedgerService.Result result) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .header("Idempotent-Replayed", "false")
-                .body(transaction);
+                .header("Idempotent-Replayed", String.valueOf(result.replayed()))
+                .body(result.transaction());
     }
 
     private static void requireIdempotencyKey(String key) {

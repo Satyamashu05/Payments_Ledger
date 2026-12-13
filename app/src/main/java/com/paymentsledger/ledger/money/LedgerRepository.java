@@ -1,13 +1,22 @@
 package com.paymentsledger.ledger.money;
 
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeSet;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class LedgerRepository {
+
+    // A saved transaction together with the fingerprint of the request that created it.
+    public record StoredTransaction(Transaction transaction, String requestHash) {
+    }
 
     private final JdbcClient jdbc;
 
@@ -32,15 +41,68 @@ public class LedgerRepository {
                 .single();
     }
 
-    // Writes one transaction row and its entry rows. Returns the saved transaction.
-    public Transaction insertTransaction(long tenantId, String kind, String idempotencyKey, String requestHash,
-                                         long amountPaise, long feePaise, String appVersion, List<Entry> entries) {
+    // Locks the given accounts until the database transaction ends, ALWAYS in ascending ID order.
+    // Because every request takes its locks in the same order, two requests can never wait for
+    // each other in a circle (a deadlock). Returns each account's balance, read under the lock.
+    public Map<Long, Long> lockAccounts(Collection<Long> accountIds) {
+        Map<Long, Long> balances = new LinkedHashMap<>();
+        for (long accountId : new TreeSet<>(accountIds)) {
+            long balance = jdbc.sql("SELECT balance_paise FROM accounts WHERE id = :accountId FOR UPDATE")
+                    .param("accountId", accountId)
+                    .query(Long.class)
+                    .single();
+            balances.put(accountId, balance);
+        }
+        return balances;
+    }
+
+    // Finds the transaction this tenant already made with this Idempotency-Key, if any.
+    public Optional<StoredTransaction> findByIdempotencyKey(long tenantId, String idempotencyKey) {
+        record Header(long id, String kind, long amountPaise, long feePaise, String appVersion,
+                      OffsetDateTime createdAt, String requestHash) {}
+
+        Optional<Header> header = jdbc.sql("""
+                SELECT id, kind, amount_paise, fee_paise, app_version, created_at, request_hash
+                FROM transactions
+                WHERE tenant_id = :tenantId AND idempotency_key = :idempotencyKey
+                """)
+                .param("tenantId", tenantId)
+                .param("idempotencyKey", idempotencyKey)
+                .query((rs, rowNum) -> new Header(rs.getLong("id"), rs.getString("kind"),
+                        rs.getLong("amount_paise"), rs.getLong("fee_paise"), rs.getString("app_version"),
+                        rs.getObject("created_at", OffsetDateTime.class), rs.getString("request_hash")))
+                .optional();
+
+        return header.map(h -> {
+            List<Entry> entries = jdbc.sql("""
+                    SELECT e.account_id, a.kind, e.amount_paise
+                    FROM entries e
+                    JOIN accounts a ON a.id = e.account_id
+                    WHERE e.transaction_id = :transactionId
+                    ORDER BY e.id
+                    """)
+                    .param("transactionId", h.id())
+                    .query((rs, rowNum) -> new Entry(rs.getLong("account_id"), rs.getString("kind"),
+                            rs.getLong("amount_paise")))
+                    .list();
+            Transaction transaction = new Transaction(h.id(), h.kind(), idempotencyKey, h.amountPaise(),
+                    h.feePaise(), entries, h.appVersion(), h.createdAt());
+            return new StoredTransaction(transaction, h.requestHash());
+        });
+    }
+
+    // Writes one transaction row and its entry rows. Returns empty, and writes nothing, if this
+    // tenant already has a transaction with this Idempotency-Key (another request got there first).
+    public Optional<Transaction> insertTransaction(long tenantId, String kind, String idempotencyKey,
+                                                   String requestHash, long amountPaise, long feePaise,
+                                                   String appVersion, List<Entry> entries) {
         record Saved(long id, OffsetDateTime createdAt) {}
 
-        Saved saved = jdbc.sql("""
+        Optional<Saved> saved = jdbc.sql("""
                 INSERT INTO transactions
                     (tenant_id, kind, idempotency_key, request_hash, amount_paise, fee_paise, app_version)
                 VALUES (:tenantId, :kind, :idempotencyKey, :requestHash, :amountPaise, :feePaise, :appVersion)
+                ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
                 RETURNING id, created_at
                 """)
                 .param("tenantId", tenantId)
@@ -51,7 +113,10 @@ public class LedgerRepository {
                 .param("feePaise", feePaise)
                 .param("appVersion", appVersion)
                 .query((rs, rowNum) -> new Saved(rs.getLong("id"), rs.getObject("created_at", OffsetDateTime.class)))
-                .single();
+                .optional();
+        if (saved.isEmpty()) {
+            return Optional.empty();
+        }
 
         for (Entry entry : entries) {
             jdbc.sql("""
@@ -59,14 +124,21 @@ public class LedgerRepository {
                     VALUES (:tenantId, :transactionId, :accountId, :amountPaise)
                     """)
                     .param("tenantId", tenantId)
-                    .param("transactionId", saved.id())
+                    .param("transactionId", saved.get().id())
                     .param("accountId", entry.accountId())
                     .param("amountPaise", entry.amountPaise())
                     .update();
         }
 
-        return new Transaction(saved.id(), kind, idempotencyKey, amountPaise, feePaise,
-                entries, appVersion, saved.createdAt());
+        return Optional.of(new Transaction(saved.get().id(), kind, idempotencyKey, amountPaise, feePaise,
+                entries, appVersion, saved.get().createdAt()));
+    }
+
+    public int feeBps(long tenantId) {
+        return jdbc.sql("SELECT fee_bps FROM tenants WHERE id = :tenantId")
+                .param("tenantId", tenantId)
+                .query(Integer.class)
+                .single();
     }
 
     public void addToBalance(long accountId, long deltaPaise) {
