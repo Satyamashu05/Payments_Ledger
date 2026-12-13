@@ -1,8 +1,6 @@
 -- Payments Ledger: database schema v1 (PostgreSQL 16+)
 -- Money is always stored as BIGINT paise (₹1 = 100 paise). Never decimals.
 
-BEGIN;
-
 -- Tenants: the businesses that use our API (e.g. QuickMart, RideNow)
 CREATE TABLE tenants (
     id               BIGSERIAL   PRIMARY KEY,
@@ -89,5 +87,3 @@ CREATE TRIGGER transactions_append_only BEFORE UPDATE OR DELETE ON transactions
     FOR EACH ROW EXECUTE FUNCTION ledger_forbid_change();
 CREATE TRIGGER entries_append_only BEFORE UPDATE OR DELETE ON entries
     FOR EACH ROW EXECUTE FUNCTION ledger_forbid_change();
-
-COMMIT;
