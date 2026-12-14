@@ -70,13 +70,18 @@ pipeline {
             }
         }
 
+        // The Docker Hub token is read from Vault for this build only. Jenkins itself holds just
+        // the AppRole login ("vault-approle": role id + secret id), never the Docker Hub token.
         stage('Push to Docker Hub') {
             steps {
-                withCredentials([usernamePassword(credentialsId: 'dockerhub',
-                                                  usernameVariable: 'DOCKER_USER',
-                                                  passwordVariable: 'DOCKER_PASS')]) {
+                withCredentials([usernamePassword(credentialsId: 'vault-approle',
+                                                  usernameVariable: 'VAULT_ROLE_ID',
+                                                  passwordVariable: 'VAULT_SECRET_ID')]) {
+                    script {
+                        env.DOCKER_USER = sh(script: 'scripts/vault-get.sh dockerhub username', returnStdout: true).trim()
+                    }
                     sh '''
-                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+                        scripts/vault-get.sh dockerhub token | docker login -u "$DOCKER_USER" --password-stdin
                         docker tag payments-ledger:$IMAGE_TAG $DOCKER_USER/payments-ledger:$IMAGE_TAG
                         docker push $DOCKER_USER/payments-ledger:$IMAGE_TAG
                     '''
@@ -86,15 +91,20 @@ pipeline {
 
         stage('Deploy with Ansible') {
             steps {
-                withCredentials([usernamePassword(credentialsId: 'dockerhub',
-                                                  usernameVariable: 'DOCKER_USER',
-                                                  passwordVariable: 'DOCKER_PASS')]) {
-                    sh '''
-                        ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
-                          -e app_image=$DOCKER_USER/payments-ledger \
-                          -e app_tag=$IMAGE_TAG
-                    '''
-                }
+                sh '''
+                    ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
+                      -e app_image=$DOCKER_USER/payments-ledger \
+                      -e app_tag=$IMAGE_TAG
+                '''
+            }
+        }
+
+        // Correctness gate: 60 s of real traffic against the new version, then the reconciler is
+        // asked whether that version broke any ledger rule. If it did, the Deployment is rolled
+        // back to the previous version and this stage (and the build) fails. No human involved.
+        stage('Release gate') {
+            steps {
+                sh 'scripts/release-gate.sh $IMAGE_TAG'
             }
         }
     }
@@ -104,7 +114,10 @@ pipeline {
             sh 'docker logout || true'
         }
         success {
-            echo "Deployed ${env.IMAGE_TAG}"
+            echo "Deployed ${env.IMAGE_TAG} and it passed the release gate"
+        }
+        failure {
+            echo "Build ${env.IMAGE_TAG} failed. If the release gate failed, the previous version is running again; see the stage log for the violations to correct."
         }
     }
 }
