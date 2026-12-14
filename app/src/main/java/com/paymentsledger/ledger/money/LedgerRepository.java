@@ -96,12 +96,23 @@ public class LedgerRepository {
     public Optional<Transaction> insertTransaction(long tenantId, String kind, String idempotencyKey,
                                                    String requestHash, long amountPaise, long feePaise,
                                                    String appVersion, List<Entry> entries) {
+        return insertTransaction(tenantId, kind, idempotencyKey, requestHash, amountPaise, feePaise, appVersion,
+                entries, null);
+    }
+
+    // Same, for a correcting ADJUSTMENT that offsets an earlier, broken transaction.
+    public Optional<Transaction> insertTransaction(long tenantId, String kind, String idempotencyKey,
+                                                   String requestHash, long amountPaise, long feePaise,
+                                                   String appVersion, List<Entry> entries,
+                                                   Long correctsTransactionId) {
         record Saved(long id, OffsetDateTime createdAt) {}
 
         Optional<Saved> saved = jdbc.sql("""
                 INSERT INTO transactions
-                    (tenant_id, kind, idempotency_key, request_hash, amount_paise, fee_paise, app_version)
-                VALUES (:tenantId, :kind, :idempotencyKey, :requestHash, :amountPaise, :feePaise, :appVersion)
+                    (tenant_id, kind, idempotency_key, request_hash, amount_paise, fee_paise, app_version,
+                     corrects_transaction_id)
+                VALUES (:tenantId, :kind, :idempotencyKey, :requestHash, :amountPaise, :feePaise, :appVersion,
+                        :correctsTransactionId)
                 ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
                 RETURNING id, created_at
                 """)
@@ -112,6 +123,7 @@ public class LedgerRepository {
                 .param("amountPaise", amountPaise)
                 .param("feePaise", feePaise)
                 .param("appVersion", appVersion)
+                .param("correctsTransactionId", correctsTransactionId)
                 .query((rs, rowNum) -> new Saved(rs.getLong("id"), rs.getObject("created_at", OffsetDateTime.class)))
                 .optional();
         if (saved.isEmpty()) {
@@ -132,6 +144,41 @@ public class LedgerRepository {
 
         return Optional.of(new Transaction(saved.get().id(), kind, idempotencyKey, amountPaise, feePaise,
                 entries, appVersion, saved.get().createdAt()));
+    }
+
+    // A transaction's tenant, and the transaction it corrects (null for an ordinary one).
+    public record TransactionRef(long id, long tenantId, Long correctsTransactionId) {
+    }
+
+    public Optional<TransactionRef> findTransaction(long transactionId) {
+        return jdbc.sql("SELECT id, tenant_id, corrects_transaction_id FROM transactions WHERE id = :id")
+                .param("id", transactionId)
+                .query((rs, rowNum) -> new TransactionRef(rs.getLong("id"), rs.getLong("tenant_id"),
+                        rs.getObject("corrects_transaction_id", Long.class)))
+                .optional();
+    }
+
+    // How far a transaction and all corrections posted for it are from summing to zero.
+    public long imbalance(long transactionId) {
+        return jdbc.sql("""
+                SELECT coalesce(sum(e.amount_paise), 0)
+                FROM transactions t
+                JOIN entries e ON e.transaction_id = t.id
+                WHERE t.id = :id OR t.corrects_transaction_id = :id
+                """)
+                .param("id", transactionId)
+                .query(Long.class)
+                .single();
+    }
+
+    public record AccountRef(long id, long tenantId, String kind) {
+    }
+
+    public Optional<AccountRef> findAccount(long accountId) {
+        return jdbc.sql("SELECT id, tenant_id, kind FROM accounts WHERE id = :id")
+                .param("id", accountId)
+                .query((rs, rowNum) -> new AccountRef(rs.getLong("id"), rs.getLong("tenant_id"), rs.getString("kind")))
+                .optional();
     }
 
     public int feeBps(long tenantId) {

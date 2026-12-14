@@ -259,6 +259,77 @@ components:
         apiKey:
           $ref: '#/components/schemas/IssuedApiKey'
 
+    Violation:
+      type: object
+      description: A ledger rule the reconciler found broken.
+      required: [id, kind, tenantId, appVersion, amountPaise, detail, foundAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [UNBALANCED_TRANSACTION, NEGATIVE_BALANCE, BALANCE_MISMATCH, DUPLICATE_IDEMPOTENCY_KEY]
+        tenantId:
+          type: integer
+          format: int64
+        transactionId:
+          type: [integer, 'null']
+          format: int64
+        accountId:
+          type: [integer, 'null']
+          format: int64
+        appVersion:
+          type: string
+          description: Git commit of the app version that wrote the bad data.
+        amountPaise:
+          type: integer
+          format: int64
+          description: How far off the books are (the imbalance, the negative balance or the drift).
+        detail:
+          type: string
+        foundAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: [string, 'null']
+          format: date-time
+
+    ViolationReport:
+      type: object
+      required: [open, total, violations]
+      properties:
+        version:
+          type: [string, 'null']
+        open:
+          type: integer
+        total:
+          type: integer
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Violation'
+
+    CorrectionRequest:
+      type: object
+      additionalProperties: false
+      required: [transactionId, accountId, amountPaise]
+      properties:
+        transactionId:
+          type: integer
+          format: int64
+          description: The broken transaction to offset.
+        accountId:
+          type: integer
+          format: int64
+          description: A wallet, or the tenant's SETTLEMENT account to absorb a loss.
+        amountPaise:
+          type: integer
+          format: int64
+          description: Must be exactly minus the transaction's current imbalance. Negative = debit.
+        reason:
+          type: string
+
     Problem:
       type: object
       required: [title, status, code]
@@ -282,6 +353,10 @@ components:
             - TENANT_EXISTS
             - TENANT_NOT_FOUND
             - API_KEY_NOT_FOUND
+            - TRANSACTION_NOT_FOUND
+            - ACCOUNT_NOT_FOUND
+            - NOTHING_TO_CORRECT
+            - CORRECTION_DOES_NOT_BALANCE
   
   responses:
     TransactionCreated:
@@ -507,3 +582,79 @@ paths:
           description: Key revoked
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+
+  /admin/violations:
+    get:
+      operationId: listViolations
+      tags: [admin]
+      summary: Ledger rules the reconciler found broken (the release gate's question)
+      security:
+        - adminToken: []
+      parameters:
+        - name: version
+          in: query
+          description: Only violations written by this app version (git commit).
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, all]
+            default: open
+      responses:
+        '200':
+          description: Newest first, at most 500
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViolationReport'
+        '401': { $ref: '#/components/responses/Error' }
+
+  /admin/violations/summary:
+    get:
+      operationId: violationSummary
+      tags: [admin]
+      summary: Open and resolved violations per app version
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: One row per version, most recent first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    appVersion: { type: string }
+                    open: { type: integer }
+                    resolved: { type: integer }
+                    lastFoundAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /admin/corrections:
+    post:
+      operationId: correctTransaction
+      tags: [admin]
+      summary: Offset a broken transaction with a correcting ADJUSTMENT (one per transaction)
+      description: |
+        History is append-only, so a broken transaction is never edited. The correction points at it
+        (corrects_transaction_id); the reconciler then sees the pair summing to zero and resolves the
+        violation. Repeating the same request returns the same correction (Idempotent-Replayed: true).
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CorrectionRequest'
+      responses:
+        '201': { $ref: '#/components/responses/TransactionCreated' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }

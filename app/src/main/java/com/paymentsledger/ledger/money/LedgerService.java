@@ -99,6 +99,64 @@ public class LedgerService {
         return record(tenantId, "TRANSFER", idempotencyKey, requestHash, amount, fee, entries);
     }
 
+    // Repairs the books after a bad write (e.g. the double-credit a buggy release made): posts an
+    // ADJUSTMENT that points at the broken transaction and offsets exactly what is wrong with it.
+    // History is append-only, so the broken transaction stays; the reconciler then sees the
+    // transaction plus its correction summing to zero and resolves the violation.
+    // One correction per transaction: a repeat of the same request is answered as a replay.
+    @Transactional
+    public Result correct(CorrectionRequest request) {
+        if (request.transactionId() == null || request.accountId() == null || request.amountPaise() == null
+                || request.amountPaise() == 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
+                    "transactionId, accountId and a non-zero amountPaise are required");
+        }
+        LedgerRepository.TransactionRef broken = ledger.findTransaction(request.transactionId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "TRANSACTION_NOT_FOUND",
+                        "Transaction " + request.transactionId() + " was not found"));
+        if (broken.correctsTransactionId() != null) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, "VALIDATION_FAILED",
+                    "Transaction " + broken.id() + " is itself a correction; correct transaction "
+                            + broken.correctsTransactionId() + " instead");
+        }
+        LedgerRepository.AccountRef account = ledger.findAccount(request.accountId())
+                .filter(a -> a.tenantId() == broken.tenantId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "Account " + request.accountId() + " was not found for this transaction's tenant"));
+
+        long amount = request.amountPaise();
+        String idempotencyKey = "correction-of-" + broken.id();
+        String requestHash = RequestHash.of("ADJUSTMENT", broken.id(), account.id(), amount);
+
+        long balance = ledger.lockAccounts(List.of(account.id())).get(account.id());
+        Optional<Result> replay = replayIfSeen(broken.tenantId(), idempotencyKey, requestHash);
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+
+        long imbalance = ledger.imbalance(broken.id());
+        if (imbalance == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "NOTHING_TO_CORRECT",
+                    "Transaction " + broken.id() + " already sums to zero");
+        }
+        if (amount != -imbalance) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, "CORRECTION_DOES_NOT_BALANCE",
+                    "Transaction " + broken.id() + " is off by " + imbalance + " paise, so the correction must be "
+                            + (-imbalance) + " paise, not " + amount);
+        }
+        if (!account.kind().equals("SETTLEMENT") && balance + amount < 0) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, "INSUFFICIENT_FUNDS",
+                    "Account " + account.id() + " has only " + balance + " paise left; post the correction "
+                            + "against the tenant's SETTLEMENT account to absorb the loss instead");
+        }
+
+        List<Entry> entries = List.of(new Entry(account.id(), account.kind(), amount));
+        Transaction saved = ledger.insertTransaction(broken.tenantId(), "ADJUSTMENT", idempotencyKey, requestHash,
+                Math.abs(amount), 0, appVersion, entries, broken.id()).orElseThrow();
+        ledger.addToBalance(account.id(), amount);
+        return new Result(saved, false);
+    }
+
     // Writes the transaction and its entries, then moves each balance by its entry.
     private Result record(long tenantId, String kind, String idempotencyKey, String requestHash,
                           long amount, long fee, List<Entry> entries) {
