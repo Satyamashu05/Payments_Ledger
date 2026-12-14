@@ -88,3 +88,47 @@ data:
       perms       = "0444"
       contents    = "{{ with secret \"secret/data/ledger/db\" }}{{ .Data.data.password }}{{ end }}"
     }
+---
+# The k6 traffic generator (scripts/traffic.sh): reads only the tenant keys and admin token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loadgen
+  namespace: ledger
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-agent-loadgen
+  namespace: ledger
+data:
+  agent.hcl: |
+    exit_after_auth = true
+    pid_file        = "/tmp/vault-agent.pid"
+
+    vault {
+      address = "http://vault.vault.svc:8200"
+      retry { num_retries = 12 }
+    }
+
+    auto_auth {
+      method "kubernetes" {
+        config = { role = "loadgen" }
+      }
+    }
+
+    template_config {
+      exit_on_retry_failure = true
+    }
+
+    # Sourced by the k6 container's shell; k6 sees them as __ENV.
+    template {
+      destination = "/vault/secrets/keys.env"
+      perms       = "0440"
+      contents    = <<-EOT
+        {{ with secret "secret/data/ledger/api-keys" }}export QUICKMART_API_KEY='{{ .Data.data.quickmart_api_key }}'
+        export RIDENOW_API_KEY='{{ .Data.data.ridenow_api_key }}'
+        export ADMIN_TOKEN='{{ .Data.data.admin_token }}'
+        {{ end }}
+      EOT
+    }

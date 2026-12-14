@@ -3,6 +3,7 @@
 #   make down    delete everything (the whole minikube cluster)
 #   make keys    print the admin token and the QuickMart / RideNow API keys (read from Vault)
 #   make jenkins-vault-creds   the Vault login Jenkins needs (paste once into Jenkins)
+#   make traffic | load-hpa | load-ratelimit   k6 scenarios run inside the cluster
 #   make kibana  open Kibana on http://localhost:5601 (port-forward; Ctrl+C to stop)
 
 INVENTORY := ansible/inventory.ini
@@ -12,7 +13,7 @@ IMAGE     := payments-ledger:local
 VAULT_EXEC = kubectl -n vault exec vault-0 -c vault -- env \
 	VAULT_TOKEN=$$(kubectl -n vault get secret vault-root-token -o jsonpath='{.data.token}' | base64 -d)
 
-.PHONY: up down cluster vault elk image deploy status keys jenkins-vault-creds vault-ui kibana
+.PHONY: up down cluster vault elk image deploy status keys jenkins-vault-creds vault-ui kibana traffic load-hpa load-ratelimit
 
 # Vault first: the app's pods fetch their secrets from it at start-up. The logging stack before
 # the app, so Filebeat is already watching when the ledger pods write their first lines.
@@ -53,6 +54,18 @@ jenkins-vault-creds:
 vault-ui:
 	@echo "Vault UI: http://localhost:8200  (sign in with: kubectl -n vault get secret vault-root-token -o jsonpath='{.data.token}' | base64 -d)"
 	kubectl -n vault port-forward svc/vault 8200:8200
+
+# k6 inside the cluster (scripts/traffic.sh). DURATION is the measured part, e.g. DURATION=120s.
+DURATION ?= 60s
+traffic:
+	scripts/traffic.sh gate $(DURATION)
+
+load-hpa:
+	@echo "Watch it scale in another terminal: kubectl -n ledger get hpa,pods -w"
+	scripts/traffic.sh hpa $(if $(filter 60s,$(DURATION)),180s,$(DURATION))
+
+load-ratelimit:
+	scripts/traffic.sh ratelimit $(DURATION)
 
 kibana:
 	@echo "Kibana: http://localhost:5601  (dashboard: Payments Ledger: API requests)"

@@ -1,0 +1,60 @@
+# k6 traffic Job. Not applied as-is: scripts/traffic.sh fills in the __PLACEHOLDERS__.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: traffic-__SCENARIO__
+  namespace: ledger
+  labels:
+    app: loadgen
+spec:
+  backoffLimit: 0                 # a failed run is a result, not something to retry
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: loadgen
+    spec:
+      serviceAccountName: loadgen
+      enableServiceLinks: false
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 12345            # the k6 user's group, so it can read the 0440 keys file
+      initContainers:
+        - name: vault-agent
+          image: hashicorp/vault:2.2.2
+          imagePullPolicy: IfNotPresent
+          command: ["vault", "agent", "-config=/vault/agent/agent.hcl"]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: vault-agent-config, mountPath: /vault/agent }
+            - { name: vault-secrets, mountPath: /vault/secrets }
+      containers:
+        - name: k6
+          image: grafana/k6:2.4.0
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", ". /vault/secrets/keys.env && exec k6 run --quiet --no-color /scripts/traffic.js"]
+          env:
+            - { name: BASE_URL, value: "http://ledger-api.ledger.svc" }
+            - { name: SCENARIO, value: "__SCENARIO__" }
+            - { name: DURATION, value: "__DURATION__" }
+            - { name: RUN_ID, value: "__RUN_ID__" }
+            - { name: EXPECTED_VERSION, value: "__EXPECTED_VERSION__" }
+          resources:
+            requests: { cpu: 250m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts }
+            - { name: vault-secrets, mountPath: /vault/secrets, readOnly: true }
+      volumes:
+        - name: scripts
+          configMap:
+            name: k6-scripts
+        - name: vault-agent-config
+          configMap:
+            name: vault-agent-loadgen
+        - name: vault-secrets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
