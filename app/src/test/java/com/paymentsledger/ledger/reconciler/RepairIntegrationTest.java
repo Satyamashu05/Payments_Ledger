@@ -90,6 +90,44 @@ class RepairIntegrationTest {
     }
 
     @Test
+    void withoutAnAccountTheSettlementAccountAbsorbsTheLoss() throws Exception {
+        long tx = transfer(10_000);
+        doubleCredit(tx, aman, 10_000);
+        long settlementBefore = settlementBalance();
+
+        admin(post("/admin/corrections").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"transactionId\":" + tx + ",\"amountPaise\":-10000}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entries[0].accountKind").value("SETTLEMENT"));
+        reconciler.runOnce();
+
+        assertThat(openViolationsFor(tx)).isZero();
+        assertThat(balance(aman)).isEqualTo(20_000);              // the customer keeps what they were shown
+        assertThat(settlementBalance()).isEqualTo(settlementBefore - 10_000);
+    }
+
+    @Test
+    void aWholeVersionCanBeRepairedInOneCall() throws Exception {
+        long first = transfer(3_000);
+        long second = transfer(4_000);
+        doubleCredit(first, aman, 30);
+        doubleCredit(second, riya, 40);
+        reconciler.runOnce();
+
+        admin(post("/admin/corrections/version/local"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value("local"))
+                .andExpect(jsonPath("$.corrected").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2)));
+        reconciler.runOnce();
+
+        assertThat(openViolationsFor(first)).isZero();
+        assertThat(openViolationsFor(second)).isZero();
+        admin(post("/admin/corrections/version/local"))   // again: nothing left to do for these two
+                .andExpect(status().isOk());
+        assertThat(openViolationsFor(first) + openViolationsFor(second)).isZero();
+    }
+
+    @Test
     void sendingTheSameCorrectionAgainIsAReplay() throws Exception {
         long tx = transfer(5_000);
         doubleCredit(tx, aman, 5_000);
@@ -191,6 +229,11 @@ class RepairIntegrationTest {
     private long openViolationsFor(long tx) {
         return jdbc.sql("SELECT count(*) FROM violations WHERE transaction_id = :tx AND resolved_at IS NULL")
                 .param("tx", tx).query(Long.class).single();
+    }
+
+    private long settlementBalance() {
+        return jdbc.sql("SELECT balance_paise FROM accounts WHERE tenant_id = :t AND kind = 'SETTLEMENT'")
+                .param("t", tenant).query(Long.class).single();
     }
 
     private long balance(long account) {

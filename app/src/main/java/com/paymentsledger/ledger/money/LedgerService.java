@@ -106,10 +106,9 @@ public class LedgerService {
     // One correction per transaction: a repeat of the same request is answered as a replay.
     @Transactional
     public Result correct(CorrectionRequest request) {
-        if (request.transactionId() == null || request.accountId() == null || request.amountPaise() == null
-                || request.amountPaise() == 0) {
+        if (request.transactionId() == null || request.amountPaise() == null || request.amountPaise() == 0) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
-                    "transactionId, accountId and a non-zero amountPaise are required");
+                    "transactionId and a non-zero amountPaise are required");
         }
         LedgerRepository.TransactionRef broken = ledger.findTransaction(request.transactionId())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "TRANSACTION_NOT_FOUND",
@@ -119,7 +118,11 @@ public class LedgerService {
                     "Transaction " + broken.id() + " is itself a correction; correct transaction "
                             + broken.correctsTransactionId() + " instead");
         }
-        LedgerRepository.AccountRef account = ledger.findAccount(request.accountId())
+        // No account given: the tenant's SETTLEMENT account takes it, i.e. the business absorbs the
+        // cost of the bug and customers keep what they were shown.
+        long accountId = request.accountId() != null ? request.accountId()
+                : ledger.systemAccountId(broken.tenantId(), "SETTLEMENT");
+        LedgerRepository.AccountRef account = ledger.findAccount(accountId)
                 .filter(a -> a.tenantId() == broken.tenantId())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
                         "Account " + request.accountId() + " was not found for this transaction's tenant"));

@@ -313,7 +313,7 @@ components:
     CorrectionRequest:
       type: object
       additionalProperties: false
-      required: [transactionId, accountId, amountPaise]
+      required: [transactionId, amountPaise]
       properties:
         transactionId:
           type: integer
@@ -322,7 +322,9 @@ components:
         accountId:
           type: integer
           format: int64
-          description: A wallet, or the tenant's SETTLEMENT account to absorb a loss.
+          description: |
+            The account to post to (e.g. the wallet that got an extra credit, to claw it back).
+            Left out: the tenant's SETTLEMENT account, i.e. the business absorbs the loss.
         amountPaise:
           type: integer
           format: int64
@@ -658,3 +660,33 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+
+  /admin/corrections/version/{version}:
+    post:
+      operationId: correctVersion
+      tags: [admin]
+      summary: Correct every open unbalanced transaction one app version wrote (against SETTLEMENT)
+      description: |
+        For use after the release gate rolled a version back. One correction per transaction, each
+        idempotent, so calling this again is harmless. Other kinds of violation are only listed.
+      security:
+        - adminToken: []
+      parameters:
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: What was corrected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+                  corrected: { type: integer }
+                  correctionIds: { type: array, items: { type: integer, format: int64 } }
+                  notCorrected: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Error' }
