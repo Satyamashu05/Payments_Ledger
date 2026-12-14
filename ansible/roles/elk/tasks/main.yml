@@ -1,0 +1,25 @@
+# Logs travel: ledger pod stdout -> Filebeat (on the node) -> Logstash -> Elasticsearch -> Kibana.
+# Deployed back to front, so each part is ready before anything starts sending to it.
+
+- name: Create the logging namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ elk_namespace }}"
+
+- name: Deploy Elasticsearch (single node) and wait until the cluster is healthy
+  kubernetes.core.k8s:
+    state: present
+    template: elasticsearch.yaml.j2
+    wait: true
+    wait_timeout: 600
+
+- name: Deploy Logstash (pipeline + index template) and wait until it is ready
+  kubernetes.core.k8s:
+    state: present
+    template: logstash.yaml.j2
+    wait: true
+    wait_timeout: 600

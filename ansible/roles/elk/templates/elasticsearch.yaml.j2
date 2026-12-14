@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+  namespace: {{ elk_namespace }}
+  labels:
+    app: elasticsearch
+spec:
+  selector:
+    app: elasticsearch
+  ports:
+    - name: http
+      port: 9200
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: elasticsearch
+  namespace: {{ elk_namespace }}
+spec:
+  serviceName: elasticsearch
+  replicas: 1
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      securityContext:
+        fsGroup: 1000   # the elasticsearch user, so it can write to the volume
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:{{ elastic_version }}
+          imagePullPolicy: IfNotPresent
+          env:
+            # One node, no cluster discovery.
+            - name: discovery.type
+              value: single-node
+            # Local demo cluster reachable only inside Kubernetes: no TLS or passwords.
+            - name: xpack.security.enabled
+              value: "false"
+            # mmap would need vm.max_map_count=262144 on the node, which means a privileged
+            # init container. A single small index works fine without it.
+            - name: node.store.allow_mmap
+              value: "false"
+            # Don't turn indices read-only just because the laptop's disk is getting full.
+            - name: cluster.routing.allocation.disk.threshold_enabled
+              value: "false"
+            - name: ES_JAVA_OPTS
+              value: "-Xms{{ es_heap }} -Xmx{{ es_heap }}"
+          ports:
+            - name: http
+              containerPort: 9200
+          readinessProbe:
+            # Ready once the cluster is at least yellow (green, with replicas set to 0).
+            httpGet:
+              path: /_cluster/health?wait_for_status=yellow&timeout=2s
+              port: 9200
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: {{ es_memory_limit }}
+            limits:
+              memory: {{ es_memory_limit }}
+          volumeMounts:
+            - name: data
+              mountPath: /usr/share/elasticsearch/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ es_storage }}

@@ -1,0 +1,100 @@
+{% set pipeline = lookup('ansible.builtin.template', 'logstash/pipeline.conf.j2') %}
+{% set index_template = lookup('ansible.builtin.template', 'logstash/index-template.json.j2') %}
+{% set settings %}
+api.http.host: "0.0.0.0"
+pipeline.workers: 2
+{% endset %}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-config
+  namespace: {{ elk_namespace }}
+data:
+  logstash.yml: |
+    {{ settings | trim | indent(4) }}
+  ledger.conf: |
+    {{ pipeline | trim | indent(4) }}
+  {{ log_index_prefix }}-template.json: |
+    {{ index_template | trim | indent(4) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: {{ elk_namespace }}
+spec:
+  selector:
+    app: logstash
+  ports:
+    - name: beats
+      port: 5044
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+  namespace: {{ elk_namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: logstash
+  template:
+    metadata:
+      labels:
+        app: logstash
+      annotations:
+        # A changed pipeline or template gives a new hash, which rolls the pod to pick it up.
+        checksum/config: "{{ (settings ~ pipeline ~ index_template) | hash('sha1') }}"
+    spec:
+      containers:
+        - name: logstash
+          image: docker.elastic.co/logstash/logstash:{{ elastic_version }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: LS_JAVA_OPTS
+              value: "-Xms{{ logstash_heap_min }} -Xmx{{ logstash_heap_max }}"
+          ports:
+            - name: beats
+              containerPort: 5044
+            - name: api
+              containerPort: 9600
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9600
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: {{ logstash_memory_limit }}
+            limits:
+              memory: {{ logstash_memory_limit }}
+          volumeMounts:
+            - name: settings
+              mountPath: /usr/share/logstash/config/logstash.yml
+              subPath: logstash.yml
+            - name: pipeline
+              mountPath: /usr/share/logstash/pipeline
+            - name: templates
+              mountPath: /usr/share/logstash/templates
+      volumes:
+        - name: settings
+          configMap:
+            name: logstash-config
+            items:
+              - key: logstash.yml
+                path: logstash.yml
+        - name: pipeline
+          configMap:
+            name: logstash-config
+            items:
+              - key: ledger.conf
+                path: ledger.conf
+        - name: templates
+          configMap:
+            name: logstash-config
+            items:
+              - key: {{ log_index_prefix }}-template.json
+                path: {{ log_index_prefix }}-template.json

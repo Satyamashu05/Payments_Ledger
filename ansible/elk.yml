@@ -1,0 +1,5 @@
+- name: Deploy the logging stack (Filebeat -> Logstash -> Elasticsearch -> Kibana)
+  hosts: local
+  gather_facts: false
+  roles:
+    - elk

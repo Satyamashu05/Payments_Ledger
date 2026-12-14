@@ -1,0 +1,48 @@
+# Payments Ledger log pipeline: Filebeat -> (this) -> Elasticsearch.
+
+input {
+  beats {
+    port => 5044
+  }
+}
+
+filter {
+  # The ledger API writes one ECS JSON object per line. Lift its fields to the top of the event,
+  # so Kibana can filter and chart ledger.result, tenant.slug, ledger.amount_paise, ... instead
+  # of seeing one long "message" string. The app's own @timestamp (when the request finished)
+  # replaces the time Filebeat read the line. Lines that are not JSON (Postgres, JVM warnings)
+  # pass through unchanged.
+  if [message] =~ /^\{/ {
+    json {
+      source => "message"
+    }
+  }
+
+  # One-click filter in Kibana for the per-request lines: event.dataset : "ledger.request".
+  if [log][logger] == "ledger.request" {
+    mutate {
+      add_field => { "[event][dataset]" => "ledger.request" }
+    }
+  }
+
+  # Shipping details nobody charts. kubernetes.* (pod, namespace, node) is kept.
+  mutate {
+    remove_field => ["agent", "input", "host", "ecs"]
+  }
+}
+
+output {
+  elasticsearch {
+    hosts => ["http://elasticsearch:9200"]
+    index => "{{ log_index_prefix }}-%{+YYYY.MM.dd}"
+    # Plain daily indices, not data streams or ILM: easy to read and to delete by hand.
+    data_stream => false
+    ilm_enabled => false
+    # Logstash installs the index template below before it writes anything, so even the very
+    # first document gets the right field types.
+    manage_template => true
+    template => "/usr/share/logstash/templates/{{ log_index_prefix }}-template.json"
+    template_name => "{{ log_index_prefix }}"
+    template_overwrite => true
+  }
+}

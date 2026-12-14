@@ -1,0 +1,25 @@
+# Logging stack for the Payments Ledger. Everything runs in its own namespace so it can be
+# torn down or redeployed without touching the app.
+elk_namespace: logging
+
+# Filebeat ships container logs from this namespace only (the ledger API and Postgres).
+app_namespace: ledger
+
+# All four components must run the same release.
+elastic_version: "9.5.7"
+
+# Sized for a 16 GB laptop running everything at once (see the plan: ES heap about 1 GB,
+# Logstash heap 256-512 MB). Container limits leave room above the heap for off-heap memory.
+es_heap: 1g
+es_memory_limit: 2Gi
+es_storage: 5Gi
+logstash_heap_min: 256m
+logstash_heap_max: 512m
+logstash_memory_limit: 1Gi
+kibana_memory_limit: 1536Mi
+
+# Kibana on http://<minikube ip>:30601, or "make kibana" for a port-forward to localhost:5601.
+kibana_node_port: 30601
+
+# Daily indices: ledger-logs-YYYY.MM.dd
+log_index_prefix: ledger-logs
