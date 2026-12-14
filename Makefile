@@ -5,6 +5,7 @@
 #   make jenkins-vault-creds   the Vault login Jenkins needs (paste once into Jenkins)
 #   make traffic | load-hpa | load-ratelimit   k6 scenarios run inside the cluster
 #   make violations              open/resolved ledger violations per app version
+#   make preload                 cache every third-party image locally (demo without internet)
 #   make repair VERSION=<commit> correct everything a rolled-back version broke
 #   make kibana  open Kibana on http://localhost:5601 (port-forward; Ctrl+C to stop)
 
@@ -15,7 +16,7 @@ IMAGE     := payments-ledger:local
 VAULT_EXEC = kubectl -n vault exec vault-0 -c vault -- env \
 	VAULT_TOKEN=$$(kubectl -n vault get secret vault-root-token -o jsonpath='{.data.token}' | base64 -d)
 
-.PHONY: up down cluster vault elk image deploy status keys jenkins-vault-creds vault-ui kibana traffic load-hpa load-ratelimit violations repair
+.PHONY: up down cluster vault elk image deploy status keys jenkins-vault-creds vault-ui kibana traffic load-hpa load-ratelimit violations repair preload
 
 # Vault first: the app's pods fetch their secrets from it at start-up. The logging stack before
 # the app, so Filebeat is already watching when the ledger pods write their first lines.
@@ -30,6 +31,9 @@ vault:
 
 elk:
 	ansible-playbook -i $(INVENTORY) ansible/elk.yml
+
+preload:
+	scripts/preload-images.sh
 
 image:
 	docker build -t $(IMAGE) app

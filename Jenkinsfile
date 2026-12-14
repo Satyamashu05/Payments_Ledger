@@ -12,6 +12,15 @@ pipeline {
         githubPush()
         pollSCM('H/5 * * * *')
     }
+
+    // Local-registry switch for a demo without internet: the image skips Docker Hub, goes straight
+    // into minikube's node and is deployed from there. Needs "make preload" done beforehand (base
+    // images, cluster images and the Trivy database all cached locally).
+    parameters {
+        booleanParam(name: 'LOCAL_IMAGES', defaultValue: false,
+                     description: 'No internet: skip Docker Hub, load the image into minikube and deploy it from there')
+        string(name: 'MINIKUBE_PROFILE', defaultValue: 'minikube', description: 'minikube profile to load images into')
+    }
     
     stages {
         stage('Checkout') {
@@ -61,7 +70,9 @@ pipeline {
             }
             steps {
                 sh '''
-                    TRIVY_RUN="docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache $TRIVY image --quiet --ignore-unfixed"
+                    OFFLINE_FLAGS=""
+                    if [ "$LOCAL_IMAGES" = "true" ]; then OFFLINE_FLAGS="--skip-db-update --skip-java-db-update --offline-scan"; fi
+                    TRIVY_RUN="docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache $TRIVY image --quiet --ignore-unfixed $OFFLINE_FLAGS"
                     echo "--- Report: HIGH and CRITICAL (for information) ---"
                     $TRIVY_RUN --severity HIGH,CRITICAL --exit-code 0 payments-ledger:$IMAGE_TAG
                     echo "--- Gate: fail on CRITICAL ---"
@@ -73,6 +84,7 @@ pipeline {
         // The Docker Hub token is read from Vault for this build only. Jenkins itself holds just
         // the AppRole login ("vault-approle": role id + secret id), never the Docker Hub token.
         stage('Push to Docker Hub') {
+            when { expression { !params.LOCAL_IMAGES } }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'vault-approle',
                                                   usernameVariable: 'VAULT_ROLE_ID',
@@ -89,11 +101,22 @@ pipeline {
             }
         }
 
+        stage('Load image into minikube') {
+            when { expression { params.LOCAL_IMAGES } }
+            steps {
+                sh 'minikube -p "$MINIKUBE_PROFILE" image load payments-ledger:$IMAGE_TAG'
+                script { env.APP_IMAGE = 'payments-ledger' }
+            }
+        }
+
         stage('Deploy with Ansible') {
             steps {
+                script {
+                    if (!params.LOCAL_IMAGES) { env.APP_IMAGE = "${env.DOCKER_USER}/payments-ledger" }
+                }
                 sh '''
                     ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
-                      -e app_image=$DOCKER_USER/payments-ledger \
+                      -e app_image=$APP_IMAGE \
                       -e app_tag=$IMAGE_TAG
                 '''
             }
