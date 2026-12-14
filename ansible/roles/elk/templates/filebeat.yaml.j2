@@ -1,0 +1,154 @@
+{% set config %}
+filebeat.inputs:
+  - type: filestream
+    id: ledger-container-logs
+    # Kubernetes names each container's log file <pod>_<namespace>_<container>-<id>.log, so this
+    # glob reads the {{ app_namespace }} namespace only (API pods and Postgres), nothing else on the node.
+    paths:
+      - /var/log/containers/*_{{ app_namespace }}_*.log
+    prospector.scanner.symlinks: true
+    # Files are told apart by a fingerprint of their first bytes, and a file is not read until it
+    # is at least that long. The default 1024 bytes would leave short logs (a quiet Postgres
+    # restart, a small Job) unshipped; 64 bytes is enough because every container log line
+    # starts with a nanosecond timestamp.
+    prospector.scanner.fingerprint.length: 64
+    # Look for new lines every 2 s (default 10 s): part of keeping push-to-Kibana well under a minute.
+    prospector.scanner.check_interval: 2s
+    parsers:
+      # Unwraps the container runtime's log format (containerd/CRI or Docker JSON),
+      # leaving exactly the line the app printed in "message".
+      - container: ~
+    # Blank lines (Postgres prints a few at start-up) carry nothing worth storing.
+    exclude_lines: ['^\s*$']
+    processors:
+      # Adds kubernetes.pod.name, kubernetes.namespace, kubernetes.labels.*, kubernetes.node.name.
+      - add_kubernetes_metadata:
+          host: ${NODE_NAME}
+          matchers:
+            - logs_path:
+                logs_path: /var/log/containers/
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: info
+{% endset %}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: filebeat
+  namespace: {{ elk_namespace }}
+---
+# Read-only access so add_kubernetes_metadata can turn a log file name into pod details.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: filebeat
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, pods, nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: filebeat
+subjects:
+  - kind: ServiceAccount
+    name: filebeat
+    namespace: {{ elk_namespace }}
+roleRef:
+  kind: ClusterRole
+  name: filebeat
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: filebeat-config
+  namespace: {{ elk_namespace }}
+data:
+  filebeat.yml: |
+    {{ config | trim | indent(4) }}
+---
+# One Filebeat per node, reading the container log files that the kubelet writes there.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: filebeat
+  namespace: {{ elk_namespace }}
+spec:
+  selector:
+    matchLabels:
+      app: filebeat
+  template:
+    metadata:
+      labels:
+        app: filebeat
+      annotations:
+        checksum/config: "{{ config | hash('sha1') }}"
+    spec:
+      serviceAccountName: filebeat
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: filebeat
+          image: docker.elastic.co/beats/filebeat:{{ elastic_version }}
+          imagePullPolicy: IfNotPresent
+          args: ["-c", "/etc/filebeat.yml", "-e"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            runAsUser: 0   # the container log files on the node are readable by root only
+          resources:
+            requests:
+              cpu: 50m
+              memory: 100Mi
+            limits:
+              memory: 200Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/filebeat.yml
+              subPath: filebeat.yml
+              readOnly: true
+            # Filebeat's registry: how far each file has been read, so a restart neither
+            # sends lines twice nor skips any.
+            - name: data
+              mountPath: /usr/share/filebeat/data
+            - name: varlogcontainers
+              mountPath: /var/log/containers
+              readOnly: true
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+            # Only used when the node runs Docker: /var/log/pods then links into here.
+            - name: varlibdockercontainers
+              mountPath: /var/lib/docker/containers
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: filebeat-config
+            defaultMode: 0640   # Filebeat refuses a config file that others can write to
+        - name: data
+          hostPath:
+            path: /var/lib/filebeat-data
+            type: DirectoryOrCreate
+        - name: varlogcontainers
+          hostPath:
+            path: /var/log/containers
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+        - name: varlibdockercontainers
+          hostPath:
+            path: /var/lib/docker/containers
+            type: DirectoryOrCreate

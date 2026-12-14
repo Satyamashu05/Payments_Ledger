@@ -23,3 +23,10 @@
     template: logstash.yaml.j2
     wait: true
     wait_timeout: 600
+
+- name: Deploy Filebeat on every node (ships the ledger namespace's container logs)
+  kubernetes.core.k8s:
+    state: present
+    template: filebeat.yaml.j2
+    wait: true
+    wait_timeout: 300

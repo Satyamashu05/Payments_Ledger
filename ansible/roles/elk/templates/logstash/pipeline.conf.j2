@@ -3,6 +3,9 @@
 input {
   beats {
     port => 5044
+    # The default (60 s) drops Filebeat's connection after a quiet minute; the next batch then
+    # fails, waits for a retry and reaches Kibana ~20 s late. Demo traffic comes in bursts.
+    client_inactivity_timeout => 3600
   }
 }
 
@@ -25,9 +28,11 @@ filter {
     }
   }
 
-  # Shipping details nobody charts. kubernetes.* (pod, namespace, node) is kept.
+  # Shipping details nobody charts, and event.original (a second copy of every line).
+  # kubernetes.* (pod, namespace, node, container) is kept.
   mutate {
-    remove_field => ["agent", "input", "host", "ecs"]
+    remove_field => ["agent", "input", "host", "ecs", "@version", "[event][original]", "[log][file]", "[log][offset]"]
+    remove_tag => ["beats_input_codec_plain_applied"]
   }
 }
 
