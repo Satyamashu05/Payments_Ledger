@@ -125,7 +125,13 @@ class ApiKeyAuthIntegrationTest {
     void theConsoleVersionAndHealthChecksAreOpen() throws Exception {
         mvc.perform(get("/version")).andExpect(status().isOk()).andExpect(jsonPath("$.commit").exists());
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());
-        mvc.perform(get("/index.html")).andExpect(status().isOk());
+        // The console's files are only built into the Docker image, so here they are 404 rather than
+        // 200. What matters is that they are public: never 401.
+        for (String consolePath : new String[] {"/", "/index.html", "/assets/index.js"}) {
+            mvc.perform(get(consolePath))
+                    .andExpect(result -> org.assertj.core.api.Assertions.assertThat(result.getResponse().getStatus())
+                            .as(consolePath).isNotEqualTo(401));
+        }
     }
 
     // ---------- helpers ----------

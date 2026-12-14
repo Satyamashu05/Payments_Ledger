@@ -1,0 +1,23 @@
+{
+  "name": "payments-ledger-console",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Ops console for the Payments Ledger: tenants, usage, wallets, ledger, transfers, violations",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3"
+  }
+}

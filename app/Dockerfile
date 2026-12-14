@@ -1,4 +1,14 @@
-# ---------- Stage 1: build the jar ----------
+# ---------- Stage 1: build the ops console (React + TypeScript) ----------
+FROM node:24.24.0-alpine AS console
+WORKDIR /console
+
+COPY console/package.json console/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY console/ ./
+RUN npm run build
+
+# ---------- Stage 2: build the jar (the console is served as its static files) ----------
 FROM eclipse-temurin:21-jdk AS build
 WORKDIR /src
 
@@ -7,9 +17,10 @@ COPY mvnw pom.xml ./
 RUN chmod +x mvnw && ./mvnw -q dependency:go-offline
 
 COPY src/ src/
+COPY --from=console /console/dist/ src/main/resources/static/
 RUN ./mvnw -q package -DskipTests
 
-# ---------- Stage 2: run the jar ----------
+# ---------- Stage 3: run the jar (Node and the JDK stay behind) ----------
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 

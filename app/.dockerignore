@@ -3,3 +3,5 @@ target/
 .vscode/
 *.iml
 HELP.md
+console/node_modules/
+console/dist/
