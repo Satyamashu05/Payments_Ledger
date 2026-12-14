@@ -15,12 +15,17 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:8.12.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
   app:
     build: ./app
     image: payments-ledger:local
     environment:
       GIT_COMMIT: compose-local
       DB_URL: jdbc:postgresql://postgres:5432/ledger
+      REDIS_HOST: redis
       # Local-only values, like the database password above. Kubernetes gets random ones from a Secret.
       ADMIN_TOKEN: admin-local-only-token
       QUICKMART_API_KEY: quickmart-local-only-api-key
@@ -30,6 +35,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
 
 volumes:
   pgdata:

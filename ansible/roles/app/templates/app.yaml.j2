@@ -26,6 +26,8 @@ spec:
               value: "{{ app_commit }}"
             - name: DB_URL
               value: "jdbc:postgresql://postgres:5432/ledger"
+            - name: REDIS_HOST
+              value: redis
             - name: DB_USER
               valueFrom:
                 secretKeyRef:

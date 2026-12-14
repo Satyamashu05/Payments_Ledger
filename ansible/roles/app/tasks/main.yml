@@ -60,6 +60,13 @@
     wait: true
     wait_timeout: 300
 
+- name: Deploy Redis (per-tenant rate limit buckets) and wait until it is ready
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_dir }}/redis.yaml"
+    wait: true
+    wait_timeout: 300
+
 - name: Deploy the ledger API (Deployment + Service) and wait for the rollout
   kubernetes.core.k8s:
     state: present
