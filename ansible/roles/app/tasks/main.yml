@@ -27,6 +27,32 @@
   when: pg_secret.resources | length == 0
   no_log: true
 
+- name: Check whether the API keys Secret already exists
+  kubernetes.core.k8s_info:
+    kind: Secret
+    namespace: "{{ app_namespace }}"
+    name: ledger-api-keys
+  register: api_keys_secret
+
+# Random admin token and demo tenant keys, made once and then kept, so keys handed to
+# clients (and to the load generator) stay valid across deploys. Read them with "make keys".
+- name: Create the admin token and the QuickMart / RideNow API keys (first run only)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ledger-api-keys
+        namespace: "{{ app_namespace }}"
+      type: Opaque
+      stringData:
+        ADMIN_TOKEN: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+        QUICKMART_API_KEY: "plk_{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
+        RIDENOW_API_KEY: "plk_{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
+  when: api_keys_secret.resources | length == 0
+  no_log: true
+
 - name: Deploy Postgres (StatefulSet + Service) and wait until it is ready
   kubernetes.core.k8s:
     state: present

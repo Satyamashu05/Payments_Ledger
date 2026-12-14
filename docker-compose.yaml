@@ -21,6 +21,10 @@ services:
     environment:
       GIT_COMMIT: compose-local
       DB_URL: jdbc:postgresql://postgres:5432/ledger
+      # Local-only values, like the database password above. Kubernetes gets random ones from a Secret.
+      ADMIN_TOKEN: admin-local-only-token
+      QUICKMART_API_KEY: quickmart-local-only-api-key
+      RIDENOW_API_KEY: ridenow-local-only-api-key
     ports:
       - "8081:8081"
     depends_on:

@@ -36,6 +36,21 @@ spec:
                 secretKeyRef:
                   name: postgres-credentials
                   key: POSTGRES_PASSWORD
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ledger-api-keys
+                  key: ADMIN_TOKEN
+            - name: QUICKMART_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ledger-api-keys
+                  key: QUICKMART_API_KEY
+            - name: RIDENOW_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ledger-api-keys
+                  key: RIDENOW_API_KEY
           readinessProbe:
             httpGet:
               path: /actuator/health
