@@ -13,6 +13,9 @@ spec:
       labels:
         app: ledger-api
     spec:
+      # Don't inject <SERVICE>_PORT / _HOST variables for every Service in the namespace: the
+      # "redis" Service would otherwise set REDIS_PORT=tcp://10.x.x.x:6379 inside the API pods.
+      enableServiceLinks: false
       containers:
         - name: ledger-api
           image: "{{ app_image }}:{{ app_tag }}"
