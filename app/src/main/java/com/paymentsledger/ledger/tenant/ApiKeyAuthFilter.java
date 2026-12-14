@@ -19,6 +19,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
 import com.paymentsledger.ledger.common.ApiException;
+import com.paymentsledger.ledger.logging.RequestLog;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -90,6 +91,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
         request.setAttribute(TENANT_ID, tenant.get().id());
         request.setAttribute(TENANT, tenant.get());
+        RequestLog.of(request).tenant(tenant.get().id(), tenant.get().slug());
         chain.doFilter(request, response);
     }
 

@@ -6,20 +6,27 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import com.paymentsledger.ledger.logging.RequestLog;
+
+import jakarta.servlet.http.HttpServletRequest;
+
 @RestControllerAdvice
 public class ApiExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
-    public ProblemDetail handleApiException(ApiException e) {
-        return problem(e.getStatus(), e.getCode(), e.getMessage());
+    public ProblemDetail handleApiException(ApiException e, HttpServletRequest request) {
+        return problem(request, e.getStatus(), e.getCode(), e.getMessage());
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ProblemDetail handleBadJson(HttpMessageNotReadableException e) {
-        return problem(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Request body is missing or is not valid JSON");
+    public ProblemDetail handleBadJson(HttpMessageNotReadableException e, HttpServletRequest request) {
+        return problem(request, HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Request body is missing or is not valid JSON");
     }
 
-    private ProblemDetail problem(HttpStatus status, String code, String detail) {
+    // Takes the request explicitly (not RequestContextHolder) because ApiKeyAuthFilter also sends
+    // its 401s through here, before Spring MVC has bound the request to the thread.
+    private ProblemDetail problem(HttpServletRequest request, HttpStatus status, String code, String detail) {
+        RequestLog.of(request).result(code);
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(status.getReasonPhrase());
         problem.setProperty("code", code);

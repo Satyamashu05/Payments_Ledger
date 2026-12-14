@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.paymentsledger.ledger.logging.RequestLog;
+
 // Operator API for onboarding businesses and managing their keys. ApiKeyAuthFilter only lets
 // requests with the ADMIN_TOKEN reach this controller.
 @RestController
@@ -40,27 +42,33 @@ public class AdminController {
 
     @GetMapping
     public List<Tenant> list() {
+        RequestLog.current().operation("ADMIN_LIST_TENANTS");
         return tenants.list();
     }
 
     @PostMapping
     public ResponseEntity<CreatedTenantResponse> create(@RequestBody NewTenantRequest request) {
+        RequestLog log = RequestLog.current().operation("ADMIN_CREATE_TENANT");
         TenantService.CreatedTenant created = tenants.create(request);
+        log.tenant(created.tenant().id(), created.tenant().slug());
         return secret(new CreatedTenantResponse(created.tenant(), IssuedKeyResponse.of(created.apiKey())));
     }
 
     @GetMapping("/{tenantId}/api-keys")
     public List<ApiKeyInfo> keys(@PathVariable long tenantId) {
+        RequestLog.current().operation("ADMIN_LIST_KEYS").put(RequestLog.TENANT_ID, tenantId);
         return tenants.keys(tenantId);
     }
 
     @PostMapping("/{tenantId}/api-keys")
     public ResponseEntity<IssuedKeyResponse> issueKey(@PathVariable long tenantId) {
+        RequestLog.current().operation("ADMIN_ISSUE_KEY").put(RequestLog.TENANT_ID, tenantId);
         return secret(IssuedKeyResponse.of(tenants.issueKey(tenantId)));
     }
 
     @DeleteMapping("/{tenantId}/api-keys/{keyId}")
     public ResponseEntity<Void> revokeKey(@PathVariable long tenantId, @PathVariable long keyId) {
+        RequestLog.current().operation("ADMIN_REVOKE_KEY").put(RequestLog.TENANT_ID, tenantId);
         tenants.revokeKey(tenantId, keyId);
         return ResponseEntity.noContent().build();
     }

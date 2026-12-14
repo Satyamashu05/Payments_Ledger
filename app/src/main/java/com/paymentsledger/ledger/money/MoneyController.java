@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.paymentsledger.ledger.common.ApiException;
+import com.paymentsledger.ledger.logging.RequestLog;
 import com.paymentsledger.ledger.tenant.ApiKeyAuthFilter;
 
 @RestController
@@ -24,6 +25,8 @@ public class MoneyController {
     public ResponseEntity<Transaction> topUp(@RequestAttribute(ApiKeyAuthFilter.TENANT_ID) long tenantId,
                                              @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                              @RequestBody TopUpRequest request) {
+        RequestLog.current().operation("TOPUP").accounts(null, request.walletId())
+                .amount(request.amountPaise()).idempotencyKey(idempotencyKey);
         requireIdempotencyKey(idempotencyKey);
         return created(ledger.topUp(tenantId, idempotencyKey, request));
     }
@@ -32,6 +35,8 @@ public class MoneyController {
     public ResponseEntity<Transaction> transfer(@RequestAttribute(ApiKeyAuthFilter.TENANT_ID) long tenantId,
                                                 @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                                 @RequestBody TransferRequest request) {
+        RequestLog.current().operation("TRANSFER").accounts(request.fromWalletId(), request.toWalletId())
+                .amount(request.amountPaise()).idempotencyKey(idempotencyKey);
         requireIdempotencyKey(idempotencyKey);
         return created(ledger.transfer(tenantId, idempotencyKey, request));
     }
@@ -39,6 +44,13 @@ public class MoneyController {
     // 201 + the transaction. "Idempotent-Replayed: true" means this repeats an earlier request
     // and no money moved this time.
     private static ResponseEntity<Transaction> created(LedgerService.Result result) {
+        Transaction transaction = result.transaction();
+        RequestLog log = RequestLog.current().transaction(transaction.id(), transaction.feePaise(), result.replayed());
+        if (log.get(RequestLog.FROM_ACCOUNT) == null) {
+            // A top-up names only the wallet; the money comes from the tenant's settlement account.
+            transaction.entries().stream().filter(e -> e.amountPaise() < 0).findFirst()
+                    .ifPresent(e -> log.put(RequestLog.FROM_ACCOUNT, e.accountId()));
+        }
         return ResponseEntity.status(HttpStatus.CREATED)
                 .header("Idempotent-Replayed", String.valueOf(result.replayed()))
                 .body(result.transaction());
