@@ -3,5 +3,9 @@ app_image: payments-ledger
 app_tag: local
 app_version: "0.0.1-dev"
 app_commit: "{{ app_tag }}"
-app_replicas: 2
+# The HPA owns the replica count: CPU-based, between these bounds.
+# Minimum 2 so one pod can die (or roll) while the other keeps serving.
+app_min_replicas: 2
+app_max_replicas: 5
+app_cpu_target_percent: 60
 k8s_dir: "{{ playbook_dir }}/../k8s"

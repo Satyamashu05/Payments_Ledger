@@ -4,7 +4,13 @@ metadata:
   name: ledger-api
   namespace: {{ app_namespace }}
 spec:
-  replicas: {{ app_replicas }}
+  # No "replicas" here: the HorizontalPodAutoscaler below owns it. If Ansible set it, every
+  # Jenkins deploy would reset whatever the HPA had scaled to.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never fewer ready pods than before: a deploy is invisible to clients
+      maxSurge: 1
   selector:
     matchLabels:
       app: ledger-api
@@ -88,3 +94,38 @@ spec:
     - port: 80
       targetPort: 8081
       nodePort: 30080
+---
+# Scales the API on CPU: requests are CPU-bound (JSON, hashing, JDBC), and CPU is what
+# metrics-server provides out of the box. Utilization is measured against the 250m request.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ledger-api
+  namespace: {{ app_namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ledger-api
+  minReplicas: {{ app_min_replicas }}
+  maxReplicas: {{ app_max_replicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ app_cpu_target_percent }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0      # react to load at once (demo: visible within a minute)
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 15
+    scaleDown:
+      stabilizationWindowSeconds: 120    # don't flap: wait 2 minutes of low load before shrinking
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 30
