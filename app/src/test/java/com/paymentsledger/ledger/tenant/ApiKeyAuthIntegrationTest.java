@@ -113,6 +113,15 @@ class ApiKeyAuthIntegrationTest {
     }
 
     @Test
+    void theAdminApiIsTurnedOffWhenNoAdminTokenIsConfigured() throws Exception {
+        String tenantKey = newTenant().apiKey().key();
+
+        mvc.perform(get("/admin/tenants").header("Authorization", "Bearer " + tenantKey))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value("The admin API is turned off: set ADMIN_TOKEN to turn it on"));
+    }
+
+    @Test
     void theConsoleVersionAndHealthChecksAreOpen() throws Exception {
         mvc.perform(get("/version")).andExpect(status().isOk()).andExpect(jsonPath("$.commit").exists());
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());

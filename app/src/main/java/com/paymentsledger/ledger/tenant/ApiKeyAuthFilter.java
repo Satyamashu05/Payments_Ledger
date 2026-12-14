@@ -1,12 +1,15 @@
 package com.paymentsledger.ledger.tenant;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -25,6 +28,7 @@ import jakarta.servlet.http.HttpServletResponse;
 // Authentication for every route. Deny by default: a request needs a valid tenant API key
 // ("Authorization: Bearer <key>") unless its path is on the short public list below.
 // On success the tenant is put on the request ("tenantId", "tenant") for the controllers.
+// /admin/** is different: it needs the operator's ADMIN_TOKEN, and tenant keys never work there.
 @Component
 @Order(ApiKeyAuthFilter.ORDER)
 public class ApiKeyAuthFilter extends OncePerRequestFilter {
@@ -38,24 +42,44 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private static final Set<String> PUBLIC_PATHS = Set.of("/", "/index.html", "/favicon.ico", "/version");
     private static final List<String> PUBLIC_PREFIXES = List.of("/actuator/health", "/assets/");
 
+    static final int MIN_ADMIN_TOKEN_LENGTH = 16;
+
     private final TenantService tenants;
     private final HandlerExceptionResolver errorResponses;
+    private final byte[] adminTokenHash; // null when ADMIN_TOKEN is not set: the admin API is then closed
 
     public ApiKeyAuthFilter(TenantService tenants,
-                            @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errorResponses) {
+                            @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errorResponses,
+                            @Value("${app.admin-token:}") String adminToken) {
+        if (!adminToken.isBlank() && adminToken.length() < MIN_ADMIN_TOKEN_LENGTH) {
+            throw new IllegalStateException("ADMIN_TOKEN must be at least " + MIN_ADMIN_TOKEN_LENGTH + " characters");
+        }
         this.tenants = tenants;
         this.errorResponses = errorResponses;
+        this.adminTokenHash = adminToken.isBlank() ? null : sha256(adminToken);
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if (isPublic(pathOf(request))) {
+        String path = pathOf(request);
+        if (isPublic(path)) {
             chain.doFilter(request, response);
             return;
         }
 
         String key = bearerToken(request);
+        if (isAdmin(path)) {
+            if (adminTokenHash == null) {
+                reject(request, response, "The admin API is turned off: set ADMIN_TOKEN to turn it on");
+            } else if (key == null || !MessageDigest.isEqual(adminTokenHash, sha256(key))) {
+                reject(request, response, "A valid admin token is required");
+            } else {
+                chain.doFilter(request, response);
+            }
+            return;
+        }
+
         Optional<Tenant> tenant = tenants.authenticate(key);
         if (tenant.isEmpty()) {
             reject(request, response, key == null
@@ -77,6 +101,16 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         if (errorResponses.resolveException(request, response, null, error) == null) {
             response.sendError(HttpStatus.UNAUTHORIZED.value(), detail);
         }
+    }
+
+    static boolean isAdmin(String path) {
+        return path.equals("/admin") || path.startsWith("/admin/");
+    }
+
+    // Both sides are hashed before the constant-time comparison, so neither the token's content
+    // nor its length can be learned from how long the check takes.
+    private static byte[] sha256(String text) {
+        return ApiKeys.hash(text).getBytes(StandardCharsets.US_ASCII);
     }
 
     static boolean isPublic(String path) {

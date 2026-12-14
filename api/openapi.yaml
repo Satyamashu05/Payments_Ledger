@@ -8,6 +8,9 @@ info:
     - All amounts are integers in paise (₹1 = 100 paise). INR only.
     - Every request sends the tenant's API key as `Authorization: Bearer <key>`.
     - A tenant can only see its own wallets; another tenant's wallet returns 404.
+    - Only the SHA-256 hash of each API key is stored. A key is shown once, when it is issued.
+    - `/admin/**` is the operator API for onboarding tenants and managing their keys. It needs the
+      operator's ADMIN_TOKEN instead of a tenant key, and is turned off when no ADMIN_TOKEN is set.
 
 servers:
   - url: http://localhost:8081
@@ -22,8 +25,19 @@ components:
       type: http
       scheme: bearer
       description: The tenant's API key. Only its SHA-256 hash is stored in the database.
+    adminToken:
+      type: http
+      scheme: bearer
+      description: The operator's ADMIN_TOKEN. Only accepted on /admin/**; tenant API keys are refused there.
 
   parameters:
+    TenantId:
+      name: tenantId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -141,6 +155,110 @@ components:
           type: string
           format: date-time
 
+    Tenant:
+      type: object
+      required: [id, slug, name, feeBps, rateLimitRps, rateLimitBurst, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]{2,40}$'
+        name:
+          type: string
+        feeBps:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          description: Transfer fee in basis points (50 = 0.5%).
+        rateLimitRps:
+          type: integer
+          minimum: 1
+        rateLimitBurst:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+
+    NewTenantRequest:
+      type: object
+      additionalProperties: false
+      required: [slug, name]
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]{2,40}$'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        feeBps:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          default: 50
+        rateLimitRps:
+          type: integer
+          minimum: 1
+          default: 50
+        rateLimitBurst:
+          type: integer
+          minimum: 1
+          default: 100
+
+    ApiKey:
+      type: object
+      description: A stored key. Never includes the key itself or its hash.
+      required: [id, tenantId, prefix, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        tenantId:
+          type: integer
+          format: int64
+        prefix:
+          type: string
+          description: First 12 characters of the key, to tell keys apart.
+          example: plk_8Qm2xZ4k
+        createdAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+
+    IssuedApiKey:
+      type: object
+      description: A newly issued key. This is the only response that ever contains the key.
+      required: [id, tenantId, prefix, key, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        tenantId:
+          type: integer
+          format: int64
+        prefix:
+          type: string
+        key:
+          type: string
+          description: The API key. Store it now; it cannot be shown again.
+        createdAt:
+          type: string
+          format: date-time
+
+    CreatedTenant:
+      type: object
+      required: [tenant, apiKey]
+      properties:
+        tenant:
+          $ref: '#/components/schemas/Tenant'
+        apiKey:
+          $ref: '#/components/schemas/IssuedApiKey'
+
     Problem:
       type: object
       required: [title, status, code]
@@ -161,6 +279,9 @@ components:
             - INSUFFICIENT_FUNDS
             - IDEMPOTENCY_KEY_REUSED
             - RATE_LIMITED
+            - TENANT_EXISTS
+            - TENANT_NOT_FOUND
+            - API_KEY_NOT_FOUND
   
   responses:
     TransactionCreated:
@@ -289,3 +410,100 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
+
+  /admin/tenants:
+    get:
+      operationId: listTenants
+      tags: [admin]
+      summary: List all tenants
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: All tenants, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tenant'
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createTenant
+      tags: [admin]
+      summary: Onboard a business and issue its first API key
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewTenantRequest'
+      responses:
+        '201':
+          description: Tenant created. The response is sent with Cache-Control no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedTenant'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /admin/tenants/{tenantId}/api-keys:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: listApiKeys
+      tags: [admin]
+      summary: List a tenant's keys (prefixes only)
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: The tenant's keys, including revoked ones
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApiKey'
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: issueApiKey
+      tags: [admin]
+      summary: Issue an additional key (to rotate, issue a new key, switch over, then revoke the old one)
+      security:
+        - adminToken: []
+      responses:
+        '201':
+          description: Key issued. The response is sent with Cache-Control no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedApiKey'
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /admin/tenants/{tenantId}/api-keys/{keyId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - name: keyId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    delete:
+      operationId: revokeApiKey
+      tags: [admin]
+      summary: Revoke a key. Requests using it get 401 from then on.
+      security:
+        - adminToken: []
+      responses:
+        '204':
+          description: Key revoked
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
