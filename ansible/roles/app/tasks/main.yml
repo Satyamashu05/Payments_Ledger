@@ -3,59 +3,47 @@
     state: present
     src: "{{ k8s_dir }}/namespace.yaml"
 
-- name: Check whether the Postgres credentials Secret already exists
-  kubernetes.core.k8s_info:
-    kind: Secret
-    namespace: "{{ app_namespace }}"
-    name: postgres-credentials
-  register: pg_secret
-
-- name: Create the Postgres credentials Secret with a random password (first run only)
+# Secrets live in Vault (role "vault", run by "make vault" / "make up"). These are only the
+# ServiceAccounts the pods log in to Vault with, and the Vault Agent configuration.
+- name: Create the ServiceAccounts and Vault Agent configuration
   kubernetes.core.k8s:
     state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: postgres-credentials
-        namespace: "{{ app_namespace }}"
-      type: Opaque
-      stringData:
-        POSTGRES_USER: ledger
-        POSTGRES_DB: ledger
-        POSTGRES_PASSWORD: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
-  when: pg_secret.resources | length == 0
-  no_log: true
+    apply: true
+    src: "{{ k8s_dir }}/vault-agent.yaml"
 
-- name: Check whether the API keys Secret already exists
+# One-time migration for clusters set up before secrets moved to Vault: their Postgres and API
+# still reference the old Kubernetes Secrets, and patching cannot remove those references (the
+# objects were not created with "apply"). Deleting them lets the next tasks recreate them cleanly.
+# Postgres keeps its data: the PersistentVolumeClaim is not deleted, and Vault adopted its password.
+- name: Find workloads that still use the pre-Vault Secrets
   kubernetes.core.k8s_info:
-    kind: Secret
+    kind: "{{ item.kind }}"
     namespace: "{{ app_namespace }}"
-    name: ledger-api-keys
-  register: api_keys_secret
+    name: "{{ item.name }}"
+  loop:
+    - { kind: StatefulSet, name: postgres }
+    - { kind: Deployment, name: ledger-api }
+  register: pre_vault_workloads
 
-# Random admin token and demo tenant keys, made once and then kept, so keys handed to
-# clients (and to the load generator) stay valid across deploys. Read them with "make keys".
-- name: Create the admin token and the QuickMart / RideNow API keys (first run only)
+- name: Recreate them without the old Secret references (once)
   kubernetes.core.k8s:
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: ledger-api-keys
-        namespace: "{{ app_namespace }}"
-      type: Opaque
-      stringData:
-        ADMIN_TOKEN: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
-        QUICKMART_API_KEY: "plk_{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
-        RIDENOW_API_KEY: "plk_{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
-  when: api_keys_secret.resources | length == 0
-  no_log: true
+    state: absent
+    kind: "{{ item.item.kind }}"
+    namespace: "{{ app_namespace }}"
+    name: "{{ item.item.name }}"
+    wait: true
+  loop: "{{ pre_vault_workloads.results }}"
+  loop_control:
+    label: "{{ item.item.kind }}/{{ item.item.name }}"
+  when: >-
+    item.resources | length > 0 and
+    ('postgres-credentials' in (item.resources[0].spec | to_json) or
+     'ledger-api-keys' in (item.resources[0].spec | to_json))
 
 - name: Deploy Postgres (StatefulSet + Service) and wait until it is ready
   kubernetes.core.k8s:
     state: present
+    apply: true
     src: "{{ k8s_dir }}/postgres.yaml"
     wait: true
     wait_timeout: 300
@@ -63,6 +51,7 @@
 - name: Deploy Redis (per-tenant rate limit buckets) and wait until it is ready
   kubernetes.core.k8s:
     state: present
+    apply: true
     src: "{{ k8s_dir }}/redis.yaml"
     wait: true
     wait_timeout: 300
@@ -70,6 +59,7 @@
 - name: Deploy the ledger API (Deployment + Service) and wait for the rollout
   kubernetes.core.k8s:
     state: present
+    apply: true   # like kubectl apply: fields removed from the template are removed in the cluster
     template: app.yaml.j2
     wait: true
     wait_timeout: 300

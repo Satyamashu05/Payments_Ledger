@@ -1,0 +1,201 @@
+# HashiCorp Vault holds every secret of the system: the Postgres password, the admin token and
+# tenant API keys, and the Docker Hub credentials. Pods fetch what they need at start-up with
+# their Kubernetes ServiceAccount (Vault Agent init container); Jenkins logs in with an AppRole.
+
+- name: Create the vault and app namespaces
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ item }}"
+  loop:
+    - "{{ vault_namespace }}"
+    - "{{ app_namespace }}"
+
+- name: Deploy Vault (server + auto-unsealer)
+  kubernetes.core.k8s:
+    state: present
+    template: vault.yaml.j2
+
+- name: Wait until the Vault server answers (sealed or not)
+  kubernetes.core.k8s_exec:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    command: vault status -format=json
+  register: vault_status
+  until: vault_status.rc is defined and vault_status.rc in [0, 2]
+  retries: 60
+  delay: 5
+  failed_when: false
+  changed_when: false
+
+- name: Read Vault's state
+  ansible.builtin.set_fact:
+    vault_state: "{{ vault_status.stdout | from_json }}"
+
+# One key share: a laptop has one operator. In production: 5 shares, 3 to unseal, or cloud KMS.
+- name: Initialise Vault (first run only)
+  kubernetes.core.k8s_exec:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    command: vault operator init -key-shares=1 -key-threshold=1 -format=json
+  register: vault_init
+  when: not vault_state.initialized
+  no_log: true
+
+- name: Keep the unseal key and root token in Kubernetes Secrets in the vault namespace (first run only)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ item.name }}"
+        namespace: "{{ vault_namespace }}"
+      type: Opaque
+      stringData: "{{ item.data }}"
+  loop:
+    - name: vault-unseal
+      data:
+        key: "{{ (vault_init.stdout | from_json).unseal_keys_b64[0] }}"
+    - name: vault-root-token
+      data:
+        token: "{{ (vault_init.stdout | from_json).root_token }}"
+  when: vault_init is not skipped
+  no_log: true
+
+- name: Read the unseal key and root token
+  kubernetes.core.k8s_info:
+    kind: Secret
+    namespace: "{{ vault_namespace }}"
+    name: "{{ item }}"
+  loop: [vault-unseal, vault-root-token]
+  register: vault_secrets
+  no_log: true
+
+- name: Remember them for the next tasks
+  ansible.builtin.set_fact:
+    vault_unseal_key: "{{ vault_secrets.results[0].resources[0].data.key | b64decode }}"
+    vault_root_token: "{{ vault_secrets.results[1].resources[0].data.token | b64decode }}"
+  no_log: true
+
+- name: Unseal Vault
+  kubernetes.core.k8s_exec:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    command: "vault operator unseal {{ vault_unseal_key }}"
+  when: vault_state.sealed
+  no_log: true
+
+# Before Vault, Ansible kept these in Kubernetes Secrets. Moving them over unchanged means an
+# existing Postgres keeps its password and clients keep their API keys.
+- name: Look for secrets from before Vault, to adopt them
+  kubernetes.core.k8s_info:
+    kind: Secret
+    namespace: "{{ app_namespace }}"
+    name: "{{ item }}"
+  loop: [postgres-credentials, ledger-api-keys]
+  register: old_secrets
+  no_log: true
+
+- name: Copy the configuration script into the Vault pod
+  kubernetes.core.k8s_cp:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    remote_path: /tmp/configure-vault.sh
+    content: "{{ lookup('ansible.builtin.file', 'configure-vault.sh') }}"
+    state: to_pod
+
+- name: Configure Vault (secret engine, login methods, policies, roles, secrets)
+  kubernetes.core.k8s_exec:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    command: >-
+      env VAULT_TOKEN='{{ vault_root_token }}'
+      APP_NAMESPACE='{{ app_namespace }}'
+      OLD_DB_PASSWORD='{{ old_pg.data.POSTGRES_PASSWORD | default("") | b64decode }}'
+      OLD_ADMIN_TOKEN='{{ old_keys.data.ADMIN_TOKEN | default("") | b64decode }}'
+      OLD_QUICKMART_API_KEY='{{ old_keys.data.QUICKMART_API_KEY | default("") | b64decode }}'
+      OLD_RIDENOW_API_KEY='{{ old_keys.data.RIDENOW_API_KEY | default("") | b64decode }}'
+      DOCKERHUB_USERNAME='{{ dockerhub_username }}'
+      DOCKERHUB_TOKEN='{{ dockerhub_token }}'
+      sh /tmp/configure-vault.sh
+  vars:
+    old_pg: "{{ old_secrets.results[0].resources[0] | default({}) }}"
+    old_keys: "{{ old_secrets.results[1].resources[0] | default({}) }}"
+  register: vault_configured
+  failed_when: vault_configured.rc != 0
+  no_log: true
+
+- name: Check whether Jenkins already has Vault login details
+  kubernetes.core.k8s_info:
+    kind: Secret
+    namespace: "{{ vault_namespace }}"
+    name: jenkins-vault-approle
+  register: jenkins_approle
+
+- name: Issue the Jenkins AppRole role id and secret id (first run only)
+  kubernetes.core.k8s_exec:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    command: >-
+      sh -c "export VAULT_TOKEN='{{ vault_root_token }}';
+      echo $(vault read -field=role_id auth/approle/role/jenkins/role-id)
+      $(vault write -f -field=secret_id auth/approle/role/jenkins/secret-id)"
+  register: approle_ids
+  when: jenkins_approle.resources | length == 0
+  no_log: true
+
+# "make jenkins-vault-creds" prints them, to paste once into Jenkins as credential "vault-approle".
+- name: Keep the Jenkins AppRole details in a Kubernetes Secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: jenkins-vault-approle
+        namespace: "{{ vault_namespace }}"
+      type: Opaque
+      stringData:
+        role_id: "{{ approle_ids.stdout.split()[0] }}"
+        secret_id: "{{ approle_ids.stdout.split()[1] }}"
+  when: approle_ids is not skipped
+  no_log: true
+
+# Authenticated pulls from Docker Hub (no anonymous rate limit), using the credentials in Vault.
+- name: Read the Docker Hub credentials from Vault
+  kubernetes.core.k8s_exec:
+    namespace: "{{ vault_namespace }}"
+    pod: vault-0
+    container: vault
+    command: "env VAULT_TOKEN='{{ vault_root_token }}' vault kv get -format=json secret/dockerhub"
+  register: dockerhub_in_vault
+  failed_when: false
+  changed_when: false
+  no_log: true
+
+- name: Create the image pull Secret from them
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: dockerhub-pull
+        namespace: "{{ app_namespace }}"
+      type: kubernetes.io/dockerconfigjson
+      stringData:
+        .dockerconfigjson: "{{ {'auths': {'https://index.docker.io/v1/': {'username': creds.username, 'password': creds.token, 'auth': (creds.username ~ ':' ~ creds.token) | b64encode}}} | to_json }}"
+  vars:
+    creds: "{{ (dockerhub_in_vault.stdout | from_json).data.data }}"
+  when: dockerhub_in_vault.rc == 0
+  no_log: true

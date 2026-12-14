@@ -1,20 +1,29 @@
 # One-command environment for the Payments Ledger.
 #   make up      build everything from nothing
 #   make down    delete everything (the whole minikube cluster)
-#   make keys    print the admin token and the QuickMart / RideNow API keys
+#   make keys    print the admin token and the QuickMart / RideNow API keys (read from Vault)
+#   make jenkins-vault-creds   the Vault login Jenkins needs (paste once into Jenkins)
 #   make kibana  open Kibana on http://localhost:5601 (port-forward; Ctrl+C to stop)
 
 INVENTORY := ansible/inventory.ini
 IMAGE     := payments-ledger:local
 
-.PHONY: up down cluster elk image deploy status keys kibana
+# Runs a command inside the Vault pod with the root token Ansible stored at initialisation.
+VAULT_EXEC = kubectl -n vault exec vault-0 -c vault -- env \
+	VAULT_TOKEN=$$(kubectl -n vault get secret vault-root-token -o jsonpath='{.data.token}' | base64 -d)
 
-# The logging stack goes in before the app, so Filebeat is already watching when the
-# ledger pods write their first lines.
-up: cluster elk image deploy
+.PHONY: up down cluster vault elk image deploy status keys jenkins-vault-creds vault-ui kibana
+
+# Vault first: the app's pods fetch their secrets from it at start-up. The logging stack before
+# the app, so Filebeat is already watching when the ledger pods write their first lines.
+# Set DOCKERHUB_USERNAME / DOCKERHUB_TOKEN to have Vault keep the Docker Hub credentials too.
+up: cluster vault elk image deploy
 
 cluster:
 	ansible-playbook -i $(INVENTORY) ansible/cluster.yml
+
+vault:
+	ansible-playbook -i $(INVENTORY) ansible/vault.yml
 
 elk:
 	ansible-playbook -i $(INVENTORY) ansible/elk.yml
@@ -29,10 +38,21 @@ deploy:
 status:
 	kubectl -n ledger get pods,svc
 	kubectl -n logging get pods,svc
+	kubectl -n vault get pods,svc
 
 keys:
-	@kubectl -n ledger get secret ledger-api-keys \
-	  -o go-template='{{range $$name, $$value := .data}}{{$$name}}={{$$value | base64decode}}{{"\n"}}{{end}}'
+	@$(VAULT_EXEC) vault kv get -format=json secret/ledger/api-keys | python3 -c \
+	  'import json,sys; [print(k.upper() + "=" + v) for k, v in sorted(json.load(sys.stdin)["data"]["data"].items())]'
+
+jenkins-vault-creds:
+	@echo "Jenkins > Manage Jenkins > Credentials: add 'Username with password', ID: vault-approle"
+	@echo "  Username (AppRole role id):   $$(kubectl -n vault get secret jenkins-vault-approle -o jsonpath='{.data.role_id}' | base64 -d)"
+	@echo "  Password (AppRole secret id): $$(kubectl -n vault get secret jenkins-vault-approle -o jsonpath='{.data.secret_id}' | base64 -d)"
+	@echo "Vault address (used by the Jenkinsfile): http://$$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'):30820"
+
+vault-ui:
+	@echo "Vault UI: http://localhost:8200  (sign in with: kubectl -n vault get secret vault-root-token -o jsonpath='{.data.token}' | base64 -d)"
+	kubectl -n vault port-forward svc/vault 8200:8200
 
 kibana:
 	@echo "Kibana: http://localhost:5601  (dashboard: Payments Ledger: API requests)"

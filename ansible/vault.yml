@@ -1,0 +1,5 @@
+- name: Run HashiCorp Vault and load the ledger's secrets into it
+  hosts: local
+  gather_facts: false
+  roles:
+    - vault

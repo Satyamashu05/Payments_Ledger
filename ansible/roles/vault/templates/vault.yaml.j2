@@ -1,0 +1,152 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault
+  namespace: {{ vault_namespace }}
+---
+# Vault's Kubernetes auth method checks the ServiceAccount tokens that pods log in with by
+# calling the TokenReview API, which needs this role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vault
+    namespace: {{ vault_namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-config
+  namespace: {{ vault_namespace }}
+data:
+  vault.hcl: |
+    ui            = true
+    disable_mlock = true
+    api_addr      = "http://vault.{{ vault_namespace }}.svc:8200"
+
+    # Encrypted at rest by Vault, on the pod's persistent volume.
+    storage "file" {
+      path = "/vault/data"
+    }
+
+    # Plain HTTP: only reachable inside the cluster and on the laptop's minikube network.
+    listener "tcp" {
+      address     = "0.0.0.0:8200"
+      tls_disable = true
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  namespace: {{ vault_namespace }}
+spec:
+  type: NodePort   # in-cluster: vault.{{ vault_namespace }}.svc:8200; Jenkins: <node IP>:{{ vault_node_port }}
+  selector:
+    app: vault
+  ports:
+    - name: http
+      port: 8200
+      targetPort: 8200
+      nodePort: {{ vault_node_port }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: vault
+  namespace: {{ vault_namespace }}
+spec:
+  serviceName: vault
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vault
+  template:
+    metadata:
+      labels:
+        app: vault
+    spec:
+      serviceAccountName: vault
+      securityContext:
+        fsGroup: 1000   # the vault user's group, so it can write its storage volume
+      containers:
+        - name: vault
+          image: hashicorp/vault:{{ vault_version }}
+          imagePullPolicy: IfNotPresent
+          args: ["server"]
+          env:
+            - name: VAULT_ADDR
+              value: http://127.0.0.1:8200
+            - name: SKIP_SETCAP   # mlock is disabled, so the IPC_LOCK capability isn't needed
+              value: "true"
+          ports:
+            - name: http
+              containerPort: 8200
+          readinessProbe:
+            # "vault status" exits 0 only when unsealed: a sealed Vault receives no traffic.
+            exec:
+              command: ["vault", "status"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /vault/config
+            - name: data
+              mountPath: /vault/data
+        # Unseals Vault whenever it restarts, using the key Ansible stored at initialisation.
+        # Laptop stand-in for cloud KMS auto-unseal: without it, a Vault restart in the middle of
+        # a demo would leave every new pod unable to get its secrets.
+        - name: unsealer
+          image: hashicorp/vault:{{ vault_version }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                vault status >/dev/null 2>&1
+                if [ "$?" = 2 ] && [ -s /vault/unseal/key ]; then
+                  vault operator unseal "$(cat /vault/unseal/key)" >/dev/null && echo "$(date) unsealed Vault"
+                fi
+                sleep 5
+              done
+          env:
+            - name: VAULT_ADDR
+              value: http://127.0.0.1:8200
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: unseal
+              mountPath: /vault/unseal
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: vault-config
+        - name: unseal
+          secret:
+            secretName: vault-unseal
+            optional: true   # does not exist until Vault has been initialised
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

@@ -22,6 +22,30 @@ spec:
       # Don't inject <SERVICE>_PORT / _HOST variables for every Service in the namespace: the
       # "redis" Service would otherwise set REDIS_PORT=tcp://10.x.x.x:6379 inside the API pods.
       enableServiceLinks: false
+      serviceAccountName: ledger-api   # its identity when logging in to Vault
+      # Authenticated pulls from Docker Hub; the Secret is built from the credentials in Vault
+      # (if there are none, Kubernetes just pulls anonymously).
+      imagePullSecrets:
+        - name: dockerhub-pull
+      securityContext:
+        fsGroup: 1001   # lets the app user (uid 1001) read the 0440 secrets file
+      # Fetches the database login, admin token and demo tenant keys from Vault into memory.
+      initContainers:
+        - name: vault-agent
+          image: hashicorp/vault:2.2.2
+          imagePullPolicy: IfNotPresent
+          command: ["vault", "agent", "-config=/vault/agent/agent.hcl"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: vault-agent-config
+              mountPath: /vault/agent
+            - name: vault-secrets
+              mountPath: /vault/secrets
       containers:
         - name: ledger-api
           image: "{{ app_image }}:{{ app_tag }}"
@@ -37,31 +61,6 @@ spec:
               value: "jdbc:postgresql://postgres:5432/ledger"
             - name: REDIS_HOST
               value: redis
-            - name: DB_USER
-              valueFrom:
-                secretKeyRef:
-                  name: postgres-credentials
-                  key: POSTGRES_USER
-            - name: DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: postgres-credentials
-                  key: POSTGRES_PASSWORD
-            - name: ADMIN_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: ledger-api-keys
-                  key: ADMIN_TOKEN
-            - name: QUICKMART_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ledger-api-keys
-                  key: QUICKMART_API_KEY
-            - name: RIDENOW_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ledger-api-keys
-                  key: RIDENOW_API_KEY
           readinessProbe:
             httpGet:
               path: /actuator/health
@@ -80,6 +79,18 @@ spec:
               memory: 384Mi
             limits:
               memory: 512Mi
+          volumeMounts:
+            - name: vault-secrets
+              mountPath: /vault/secrets
+              readOnly: true
+      volumes:
+        - name: vault-agent-config
+          configMap:
+            name: vault-agent-ledger-api
+        - name: vault-secrets
+          emptyDir:
+            medium: Memory   # secrets never touch the node's disk
+            sizeLimit: 1Mi
 ---
 apiVersion: v1
 kind: Service

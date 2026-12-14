@@ -26,20 +26,46 @@ spec:
       labels:
         app: postgres
     spec:
+      serviceAccountName: postgres
+      enableServiceLinks: false
+      # Fetches the database password from Vault into memory before Postgres starts.
+      initContainers:
+        - name: vault-agent
+          image: hashicorp/vault:2.2.2
+          imagePullPolicy: IfNotPresent
+          command: ["vault", "agent", "-config=/vault/agent/agent.hcl"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: vault-agent-config
+              mountPath: /vault/agent
+            - name: vault-secrets
+              mountPath: /vault/secrets
       containers:
         - name: postgres
           image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5432
-          envFrom:
-            - secretRef:
-                name: postgres-credentials
           env:
+            - name: POSTGRES_USER
+              value: ledger
+            - name: POSTGRES_DB
+              value: ledger
+            - name: POSTGRES_PASSWORD_FILE   # set on first start; the password lives in Vault
+              value: /vault/secrets/postgres-password
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: vault-secrets
+              mountPath: /vault/secrets
+              readOnly: true
           readinessProbe:
             exec:
               command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
@@ -51,6 +77,14 @@ spec:
               memory: 256Mi
             limits:
               memory: 512Mi
+      volumes:
+        - name: vault-agent-config
+          configMap:
+            name: vault-agent-postgres
+        - name: vault-secrets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
   volumeClaimTemplates:
     - metadata:
         name: data

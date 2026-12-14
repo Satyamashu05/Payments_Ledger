@@ -1,0 +1,90 @@
+# How pods get their secrets from Vault.
+#
+# Each workload runs under its own ServiceAccount. A "vault-agent" init container logs in to Vault
+# with that ServiceAccount's token (Vault's Kubernetes auth method checks it with the API server),
+# reads only what that ServiceAccount's Vault policy allows, writes it to an in-memory volume
+# shared with the main container, and exits. Secrets never sit in a Kubernetes Secret, an env var
+# in a manifest, or on disk.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ledger-api
+  namespace: ledger
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: postgres
+  namespace: ledger
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-agent-ledger-api
+  namespace: ledger
+data:
+  agent.hcl: |
+    exit_after_auth = true          # render the templates once, then exit (init container)
+    pid_file        = "/tmp/vault-agent.pid"
+
+    vault {
+      address = "http://vault.vault.svc:8200"
+      retry { num_retries = 12 }    # Vault may still be unsealing right after a restart
+    }
+
+    auto_auth {
+      method "kubernetes" {
+        config = { role = "ledger-api" }
+      }
+    }
+
+    template_config {
+      exit_on_retry_failure = true  # fail the init container (and retry the pod) if a read fails
+    }
+
+    # Spring Boot imports this file (spring.config.import), so these override the defaults.
+    template {
+      destination = "/vault/secrets/ledger.properties"
+      perms       = "0440"
+      contents    = <<-EOT
+        {{ with secret "secret/data/ledger/db" }}spring.datasource.username={{ .Data.data.username }}
+        spring.datasource.password={{ .Data.data.password }}
+        {{ end }}{{ with secret "secret/data/ledger/api-keys" }}app.admin-token={{ .Data.data.admin_token }}
+        app.demo.quickmart-api-key={{ .Data.data.quickmart_api_key }}
+        app.demo.ridenow-api-key={{ .Data.data.ridenow_api_key }}
+        {{ end }}
+      EOT
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-agent-postgres
+  namespace: ledger
+data:
+  agent.hcl: |
+    exit_after_auth = true
+    pid_file        = "/tmp/vault-agent.pid"
+
+    vault {
+      address = "http://vault.vault.svc:8200"
+      retry { num_retries = 12 }
+    }
+
+    auto_auth {
+      method "kubernetes" {
+        config = { role = "postgres" }
+      }
+    }
+
+    template_config {
+      exit_on_retry_failure = true
+    }
+
+    # Read by the postgres image through POSTGRES_PASSWORD_FILE (as the postgres user, hence 0444;
+    # the file only exists in this pod's memory).
+    template {
+      destination = "/vault/secrets/postgres-password"
+      perms       = "0444"
+      contents    = "{{ with secret \"secret/data/ledger/db\" }}{{ .Data.data.password }}{{ end }}"
+    }

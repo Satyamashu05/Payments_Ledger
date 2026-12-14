@@ -1,0 +1,11 @@
+vault_namespace: vault
+vault_version: "2.2.2"
+app_namespace: ledger
+
+# Jenkins (outside the cluster) reaches Vault on http://<node IP>:30820.
+vault_node_port: 30820
+
+# Docker Hub credentials to keep in Vault, read from the environment of whoever runs
+# "make vault" / "make up". Leave them unset to work with local images only.
+dockerhub_username: "{{ lookup('ansible.builtin.env', 'DOCKERHUB_USERNAME') }}"
+dockerhub_token: "{{ lookup('ansible.builtin.env', 'DOCKERHUB_TOKEN') }}"
