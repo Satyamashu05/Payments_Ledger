@@ -188,6 +188,19 @@ public class LedgerRepository {
                 .single();
     }
 
+    // Adds one more entry to an existing transaction.
+    public void addEntry(long tenantId, long transactionId, long accountId, long amountPaise) {
+        jdbc.sql("""
+                INSERT INTO entries (tenant_id, transaction_id, account_id, amount_paise)
+                VALUES (:tenantId, :transactionId, :accountId, :amountPaise)
+                """)
+                .param("tenantId", tenantId)
+                .param("transactionId", transactionId)
+                .param("accountId", accountId)
+                .param("amountPaise", amountPaise)
+                .update();
+    }
+
     public void addToBalance(long accountId, long deltaPaise) {
         jdbc.sql("UPDATE accounts SET balance_paise = balance_paise + :delta WHERE id = :accountId")
                 .param("delta", deltaPaise)
