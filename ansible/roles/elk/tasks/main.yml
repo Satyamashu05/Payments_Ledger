@@ -30,3 +30,37 @@
     template: filebeat.yaml.j2
     wait: true
     wait_timeout: 300
+
+- name: Deploy Kibana and wait until it is ready
+  kubernetes.core.k8s:
+    state: present
+    template: kibana.yaml.j2
+    wait: true
+    wait_timeout: 600
+
+# A Job's pod spec cannot be changed in place, so the previous run is removed first.
+- name: Remove the previous Kibana set-up Job, if any
+  kubernetes.core.k8s:
+    state: absent
+    kind: Job
+    namespace: "{{ elk_namespace }}"
+    name: kibana-setup
+    delete_options:
+      propagationPolicy: Background
+    wait: true
+
+- name: Load the data view, panels and dashboard into Kibana
+  kubernetes.core.k8s:
+    state: present
+    template: kibana-setup.yaml.j2
+
+- name: Wait until the Kibana set-up Job has finished
+  kubernetes.core.k8s_info:
+    kind: Job
+    namespace: "{{ elk_namespace }}"
+    name: kibana-setup
+    wait: true
+    wait_condition:
+      type: Complete
+      status: "True"
+    wait_timeout: 300

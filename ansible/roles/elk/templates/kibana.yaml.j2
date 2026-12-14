@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kibana
+  namespace: {{ elk_namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kibana
+  template:
+    metadata:
+      labels:
+        app: kibana
+    spec:
+      containers:
+        - name: kibana
+          image: docker.elastic.co/kibana/kibana:{{ elastic_version }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ELASTICSEARCH_HOSTS
+              value: http://elasticsearch:9200
+            - name: SERVER_PUBLICBASEURL
+              value: http://localhost:5601
+            # No usage data sent to Elastic, and no banners about it or about the (deliberately)
+            # password-less local cluster covering the dashboard on a projector.
+            - name: TELEMETRY_OPTIN
+              value: "false"
+            - name: TELEMETRY_ALLOWCHANGINGOPTINSTATUS
+              value: "false"
+            - name: XPACK_SECURITY_SHOWINSECURECLUSTERWARNING
+              value: "false"
+            # Keep Node's heap inside the container limit.
+            - name: NODE_OPTIONS
+              value: "--max-old-space-size=1024"
+          ports:
+            - name: http
+              containerPort: 5601
+          readinessProbe:
+            # 200 only once Kibana has finished starting and can reach Elasticsearch.
+            httpGet:
+              path: /api/status
+              port: 5601
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 768Mi
+            limits:
+              memory: {{ kibana_memory_limit }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kibana
+  namespace: {{ elk_namespace }}
+spec:
+  type: NodePort
+  selector:
+    app: kibana
+  ports:
+    - name: http
+      port: 5601
+      targetPort: 5601
+      nodePort: {{ kibana_node_port }}

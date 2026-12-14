@@ -1,0 +1,57 @@
+# Loads the "Ledger logs" data view, the first panels and the dashboard into Kibana, and makes
+# the data view Kibana's default. Runs as a Job inside the cluster, so it works the same whatever
+# the laptop's networking (no NodePort or port-forward needed from Ansible).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kibana-saved-objects
+  namespace: {{ elk_namespace }}
+data:
+  ledger-dashboard.ndjson: |
+    {{ lookup('ansible.builtin.file', 'kibana/ledger-dashboard.ndjson') | trim | indent(4) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kibana-setup
+  namespace: {{ elk_namespace }}
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: import
+          # The Kibana image already has curl, so nothing extra has to be pulled.
+          image: docker.elastic.co/kibana/kibana:{{ elastic_version }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              KIBANA=http://kibana:5601
+              until curl -fsS -o /dev/null "$KIBANA/api/status"; do echo "waiting for Kibana"; sleep 5; done
+
+              # overwrite=true: re-running the role updates the panels instead of failing.
+              result=$(curl -sS -X POST "$KIBANA/api/saved_objects/_import?overwrite=true" \
+                -H "kbn-xsrf: true" --form file=@/objects/ledger-dashboard.ndjson)
+              echo "$result"
+              echo "$result" | grep -q '"success":true'
+
+              curl -fsS -X POST "$KIBANA/api/data_views/default" -H "kbn-xsrf: true" \
+                -H "Content-Type: application/json" -d '{"data_view_id": "ledger-logs", "force": true}'
+              echo
+              echo "Kibana is set up: open the dashboard 'Payments Ledger: API requests'."
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: objects
+              mountPath: /objects
+      volumes:
+        - name: objects
+          configMap:
+            name: kibana-saved-objects
