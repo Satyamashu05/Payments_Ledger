@@ -259,6 +259,49 @@ components:
         apiKey:
           $ref: '#/components/schemas/IssuedApiKey'
 
+    Usage:
+      type: object
+      description: Usage metering, computed from the ledger itself (replays and refused requests are not counted).
+      properties:
+        tenantId: { type: integer, format: int64 }
+        slug: { type: string }
+        name: { type: string }
+        transfers: { type: integer, format: int64 }
+        transferVolumePaise: { type: integer, format: int64 }
+        feesPaise: { type: integer, format: int64 }
+        topUps: { type: integer, format: int64 }
+        topUpVolumePaise: { type: integer, format: int64 }
+        transfersLast24h: { type: integer, format: int64 }
+        transferVolumeLast24hPaise: { type: integer, format: int64 }
+        feesLast24hPaise: { type: integer, format: int64 }
+
+    Account:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string, enum: [WALLET, SETTLEMENT, FEE] }
+        externalRef: { type: [string, 'null'] }
+        balancePaise: { type: integer, format: int64 }
+        createdAt: { type: string, format: date-time }
+
+    LedgerTransaction:
+      type: object
+      description: A transaction as the operator sees it, with the version that wrote it.
+      properties:
+        id: { type: integer, format: int64 }
+        tenantId: { type: integer, format: int64 }
+        kind: { type: string, enum: [TOPUP, TRANSFER, ADJUSTMENT] }
+        idempotencyKey: { type: string }
+        amountPaise: { type: integer, format: int64 }
+        feePaise: { type: integer, format: int64 }
+        appVersion: { type: string }
+        correctsTransactionId: { type: [integer, 'null'], format: int64 }
+        createdAt: { type: string, format: date-time }
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/Entry'
+
     Violation:
       type: object
       description: A ledger rule the reconciler found broken.
@@ -487,6 +530,81 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/usage:
+    get:
+      operationId: getUsage
+      summary: The calling tenant's usage (transfers, volume, fees; all time and last 24 hours)
+      responses:
+        '200':
+          description: Usage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Usage'
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /admin/usage:
+    get:
+      operationId: listUsage
+      tags: [admin]
+      summary: Every tenant's usage
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: One row per tenant
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Usage'
+        '401': { $ref: '#/components/responses/Error' }
+
+  /admin/tenants/{tenantId}/accounts:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: listAccounts
+      tags: [admin]
+      summary: A tenant's SETTLEMENT and FEE accounts, then its wallets, with balances
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Account'
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /admin/transactions:
+    get:
+      operationId: listTransactions
+      tags: [admin]
+      summary: Newest transactions with their entries (the ledger view)
+      security:
+        - adminToken: []
+      parameters:
+        - { name: tenantId, in: query, schema: { type: integer, format: int64 } }
+        - { name: beforeId, in: query, description: For paging, the smallest id of the previous page., schema: { type: integer, format: int64 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: Newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerTransaction'
+        '401': { $ref: '#/components/responses/Error' }
 
   /admin/tenants:
     get:
