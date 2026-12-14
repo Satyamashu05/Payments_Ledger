@@ -42,7 +42,16 @@
             "transaction_id": { "type": "long" },
             "idempotency_key": { "type": "keyword" },
             "replayed": { "type": "boolean" },
-            "rate_limited": { "type": "boolean" }
+            "rate_limited": { "type": "boolean" },
+            "account_id": { "type": "long" },
+            "violation": {
+              "properties": {
+                "id": { "type": "long" },
+                "kind": { "type": "keyword" },
+                "app_version": { "type": "keyword" },
+                "amount_paise": { "type": "long" }
+              }
+            }
           }
         },
         "http": {
@@ -63,6 +72,7 @@
         "event": {
           "properties": {
             "dataset": { "type": "keyword" },
+            "action": { "type": "keyword" },
             "duration": { "type": "long" }
           }
         }
