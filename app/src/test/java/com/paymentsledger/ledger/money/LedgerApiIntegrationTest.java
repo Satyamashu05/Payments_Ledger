@@ -8,6 +8,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -22,9 +24,11 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import com.jayway.jsonpath.JsonPath;
 import com.paymentsledger.ledger.TestcontainersConfiguration;
+import com.paymentsledger.ledger.tenant.NewTenantRequest;
+import com.paymentsledger.ledger.tenant.TenantService;
 
 // Integration tests: real HTTP requests into the app, backed by a real Postgres (Testcontainers).
-// Each test makes its own tenant, so tests never see each other's data.
+// Each test makes its own tenant (with its own API key), so tests never see each other's data.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
@@ -35,6 +39,11 @@ class LedgerApiIntegrationTest {
 
     @Autowired
     JdbcClient jdbc;
+
+    @Autowired
+    TenantService tenants;
+
+    private final Map<Long, String> apiKeys = new HashMap<>();
 
     @Test
     void topUpWritesBalancedEntriesAndRaisesTheBalance() throws Exception {
@@ -138,7 +147,7 @@ class LedgerApiIntegrationTest {
         long ridenow = newTenant();
         long riya = newWallet(quickmart, "riya");
 
-        mvc.perform(get("/v1/wallets/" + riya).header("X-Tenant-Id", ridenow))
+        mvc.perform(get("/v1/wallets/" + riya).header("Authorization", bearer(ridenow)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("WALLET_NOT_FOUND"));
         topUp(ridenow, riya, 100, "t1").andExpect(status().isNotFound());
@@ -150,7 +159,7 @@ class LedgerApiIntegrationTest {
         long tenant = newTenant();
         long riya = newWallet(tenant, "riya");
 
-        mvc.perform(post("/v1/topups").header("X-Tenant-Id", tenant)
+        mvc.perform(post("/v1/topups").header("Authorization", bearer(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"walletId\":" + riya + ",\"amountPaise\":100}"))
                 .andExpect(status().isBadRequest())
@@ -172,12 +181,17 @@ class LedgerApiIntegrationTest {
 
     private long newTenant() {
         String slug = "t-" + UUID.randomUUID().toString().substring(0, 8);
-        return jdbc.sql("INSERT INTO tenants (slug, name) VALUES (:slug, :slug) RETURNING id")
-                .param("slug", slug).query(Long.class).single();
+        TenantService.CreatedTenant created = tenants.create(new NewTenantRequest(slug, slug, null, null, null));
+        apiKeys.put(created.tenant().id(), created.apiKey().key());
+        return created.tenant().id();
+    }
+
+    private String bearer(long tenant) {
+        return "Bearer " + apiKeys.get(tenant);
     }
 
     private long newWallet(long tenant, String externalRef) throws Exception {
-        String body = mvc.perform(post("/v1/wallets").header("X-Tenant-Id", tenant)
+        String body = mvc.perform(post("/v1/wallets").header("Authorization", bearer(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"externalRef\":\"" + externalRef + "\"}"))
                 .andExpect(status().isCreated())
@@ -186,13 +200,13 @@ class LedgerApiIntegrationTest {
     }
 
     private ResultActions topUp(long tenant, long wallet, long amount, String key) throws Exception {
-        return mvc.perform(post("/v1/topups").header("X-Tenant-Id", tenant).header("Idempotency-Key", key)
+        return mvc.perform(post("/v1/topups").header("Authorization", bearer(tenant)).header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"walletId\":" + wallet + ",\"amountPaise\":" + amount + "}"));
     }
 
     private ResultActions transfer(long tenant, long from, long to, long amount, String key) throws Exception {
-        return mvc.perform(post("/v1/transfers").header("X-Tenant-Id", tenant).header("Idempotency-Key", key)
+        return mvc.perform(post("/v1/transfers").header("Authorization", bearer(tenant)).header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"fromWalletId\":" + from + ",\"toWalletId\":" + to + ",\"amountPaise\":" + amount + "}"));
     }

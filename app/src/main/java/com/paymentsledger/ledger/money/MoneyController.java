@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.paymentsledger.ledger.common.ApiException;
+import com.paymentsledger.ledger.tenant.ApiKeyAuthFilter;
 
 @RestController
 public class MoneyController {
@@ -20,7 +21,7 @@ public class MoneyController {
     }
 
     @PostMapping("/v1/topups")
-    public ResponseEntity<Transaction> topUp(@RequestAttribute("tenantId") long tenantId,
+    public ResponseEntity<Transaction> topUp(@RequestAttribute(ApiKeyAuthFilter.TENANT_ID) long tenantId,
                                              @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                              @RequestBody TopUpRequest request) {
         requireIdempotencyKey(idempotencyKey);
@@ -28,7 +29,7 @@ public class MoneyController {
     }
 
     @PostMapping("/v1/transfers")
-    public ResponseEntity<Transaction> transfer(@RequestAttribute("tenantId") long tenantId,
+    public ResponseEntity<Transaction> transfer(@RequestAttribute(ApiKeyAuthFilter.TENANT_ID) long tenantId,
                                                 @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                                 @RequestBody TransferRequest request) {
         requireIdempotencyKey(idempotencyKey);

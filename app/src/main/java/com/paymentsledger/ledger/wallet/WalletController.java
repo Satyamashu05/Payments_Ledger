@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.paymentsledger.ledger.common.ApiException;
+import com.paymentsledger.ledger.tenant.ApiKeyAuthFilter;
 
 @RestController
 @RequestMapping("/v1/wallets")
@@ -25,7 +26,7 @@ public class WalletController {
     }
 
     @PostMapping
-    public ResponseEntity<Wallet> create(@RequestAttribute("tenantId") long tenantId,
+    public ResponseEntity<Wallet> create(@RequestAttribute(ApiKeyAuthFilter.TENANT_ID) long tenantId,
                                          @RequestBody CreateWalletRequest request) {
         String externalRef = request.externalRef();
         if (externalRef == null || externalRef.isBlank() || externalRef.length() > 64) {
@@ -41,7 +42,7 @@ public class WalletController {
     }
 
     @GetMapping("/{walletId}")
-    public Wallet get(@RequestAttribute("tenantId") long tenantId, @PathVariable long walletId) {
+    public Wallet get(@RequestAttribute(ApiKeyAuthFilter.TENANT_ID) long tenantId, @PathVariable long walletId) {
         return wallets.findById(tenantId, walletId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "WALLET_NOT_FOUND",
                         "Wallet " + walletId + " was not found"));
