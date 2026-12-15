@@ -232,4 +232,4 @@ The two machines give numbers of the same order, so the results are reproducible
 
 | Member A: Ledger and delivery pipeline | Member B: Platform, tenancy and observability |
 |---|---|
-| Satyam Dewangan (IMT2023545) | Agam Manash Roy (IMT2023131) |
+| Agam Manash Roy (IMT2023131) | Satyam Dewangan (IMT2023545) |
