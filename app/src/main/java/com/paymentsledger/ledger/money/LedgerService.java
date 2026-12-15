@@ -18,7 +18,6 @@ import com.paymentsledger.ledger.wallet.WalletRepository;
 public class LedgerService {
 
     static final long MAX_AMOUNT_PAISE = 100_000_000L; // ₹10,00,000
-    static final long CASHBACK_MIN_PAISE = 100_000L;    // festive cashback on transfers of ₹1,000+
 
     // What a money request returns: the transaction, and whether it is a replay of an earlier request.
     public record Result(Transaction transaction, boolean replayed) {
@@ -97,15 +96,7 @@ public class LedgerService {
         if (fee > 0) {
             entries.add(new Entry(feeAccountId, "FEE", fee));
         }
-        Result result = record(tenantId, "TRANSFER", idempotencyKey, requestHash, amount, fee, entries);
-
-        // Festive cashback: 1% back to the sender on transfers of ₹1,000 or more.
-        if (!result.replayed() && amount >= CASHBACK_MIN_PAISE) {
-            long cashback = amount / 100;
-            ledger.addEntry(tenantId, result.transaction().id(), from.id(), cashback);
-            ledger.addToBalance(from.id(), cashback);
-        }
-        return result;
+        return record(tenantId, "TRANSFER", idempotencyKey, requestHash, amount, fee, entries);
     }
 
     // Repairs the books after a bad write (e.g. the double-credit a buggy release made): posts an
