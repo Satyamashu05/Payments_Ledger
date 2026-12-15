@@ -194,26 +194,30 @@ Each of these is safe to try on the demo cluster and shows a defence at work.
 
 ## Measurements
 
-Measured on a test minikube cluster (6 CPUs, 6.4 GB) on the development MacBook, with the k6
-scenarios in `loadtest/traffic.js`. Re-measure on the demo laptop with `make load-hpa` /
-`make traffic` and update this table.
+Measured twice, with the k6 scenarios in `loadtest/traffic.js`:
 
-| Metric | Value | How |
-|---|---|---|
-| Throughput (HPA scenario) | 198.7 requests/s sustained, 0% errors | `make load-hpa`, 250 req/s target, 2→5 pods |
-| Latency, normal traffic | p50 9.2 ms · p95 14.8 ms · p99 36.5 ms | `make traffic` (18 transfers/s, 2 pods) |
-| Latency under load | p50 3.4 ms · p95 39.6 ms · p99 469 ms (during scale-out) | `make load-hpa` |
-| HPA scale-out | 2 → 4 pods, new pods ready ~15 s after the HPA decision; ~2.5 min from start of ramp | `kubectl get hpa -w` during `make load-hpa` |
-| Rate limit isolation | RideNow: 892 × 429 of ~1,200 requests · QuickMart: 0 × 429 | `make load-ratelimit` |
-| Release gate, bad version | 475 violations found, rolled back in 25 s, gate total 1 min 52 s | `scripts/release-gate.sh` on the planted bug |
-| Repair | 475 corrections in 1.5 s; open violations 0 on the next pass (≤ 5 s) | `make repair` |
-| Transfer → searchable in Kibana | 12 s (17 s after 95 s without traffic) | API call, then poll Elasticsearch |
-| Push to live | measure on the demo laptop (needs the team's Jenkins + webhook) | push → footer shows the commit |
-| RAM, app side | 1.8 GiB for the node with API ×2, Postgres, Redis, Vault and kube-system | `kubectl top node`, idle |
-| RAM, logging side | Elasticsearch 1.5 GiB · Logstash 0.6 GiB · Filebeat 44 MiB | `kubectl top pods -n logging`, idle (M2) |
-| Peak RAM (whole stack under load) | measure on the demo laptop | `docker stats` on the minikube container during `make load-hpa` |
-| Jenkins memory (idle) | 743 MiB | Phase 0 |
-| minikube memory (empty cluster) | 545 MiB | Phase 0 |
+- **Demo laptop:** Windows 11 + WSL2 (Ubuntu 24.04), 16 CPUs, 15 GiB for WSL; minikube with
+  8 CPUs and 10 GiB; the full stack running (Vault, ELK, Jenkins, the real webhook pipeline).
+- **Dev MacBook:** a test minikube cluster (6 CPUs, 6.4 GB) used during development.
+
+The two machines give numbers of the same order, so the results are reproducible.
+
+| Metric | Demo laptop | Dev MacBook | How |
+|---|---|---|---|
+| Throughput (HPA scenario) | 207.6 requests/s sustained for 3 min (59,334 requests), 0% errors | 198.7 requests/s sustained, 0% errors | `make load-hpa`, 250 req/s target |
+| Latency, normal traffic | p50 10.2 ms · p95 34.4 ms · p99 40.6 ms (17.3 req/s) | p50 9.2 ms · p95 14.8 ms · p99 36.5 ms (18 transfers/s) | `make traffic`, 2 pods |
+| Latency under load | p50 5.7 ms · p95 387 ms · p99 1,552 ms (tail while 2 pods ran at 122% CPU, before scale-out) | p50 3.4 ms · p95 39.6 ms · p99 469 ms (during scale-out) | `make load-hpa` |
+| HPA scale-out | 2 → 4 pods, all ready ~2 min 20 s after the start of the ramp (CPU 122% of the 60% target) | 2 → 4 pods, new pods ready ~15 s after the HPA decision; ~2.5 min from start of ramp | `kubectl get hpa` during `make load-hpa` |
+| Rate limit isolation | RideNow: 891 × 429 · QuickMart: 0 × 429 | RideNow: 892 × 429 of ~1,200 requests · QuickMart: 0 × 429 | `make load-ratelimit` |
+| Release gate, bad version | ≥ 500 violations found, rolled back in 24 s | 475 violations found, rolled back in 25 s, gate total 1 min 52 s | `scripts/release-gate.sh` on the planted bug |
+| Repair | 485 corrections in 1.3 s; open violations 0 on the next pass (≤ 5 s) | 475 corrections in 1.5 s; open violations 0 on the next pass (≤ 5 s) | `make repair` |
+| Transfer → searchable in Kibana | not measured | 12 s (17 s after 95 s without traffic) | API call, then poll Elasticsearch |
+| Push to live | to measure: push → footer shows the commit | n/a (no team Jenkins) | push → footer shows the commit |
+| RAM, app side | | 1.8 GiB for the node with API ×2, Postgres, Redis, Vault and kube-system | `kubectl top node`, idle |
+| RAM, logging side | | Elasticsearch 1.5 GiB · Logstash 0.6 GiB · Filebeat 44 MiB | `kubectl top pods -n logging`, idle (M2) |
+| Peak RAM (whole stack under load) | minikube 7.46 GiB of 10 GiB (API ×4, Postgres, Redis, Vault, ELK), plus Jenkins ~0.75 GiB | | `docker stats` on the minikube container during `make load-hpa` |
+| Jenkins memory (idle) | 743 MiB | | Phase 0 |
+| minikube memory (empty cluster) | 545 MiB | | Phase 0 |
 
 ## Minimum specs
 
@@ -228,4 +232,4 @@ scenarios in `loadtest/traffic.js`. Re-measure on the demo laptop with `make loa
 
 | Member A: Ledger and delivery pipeline | Member B: Platform, tenancy and observability |
 |---|---|
-| _name_ | _name_ |
+| Satyam Dewangan (IMT2023545) | Agam Manash Roy (IMT2023131) |
