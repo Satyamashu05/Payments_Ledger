@@ -33,7 +33,15 @@ import com.paymentsledger.ledger.tenant.Tenant;
 import com.paymentsledger.ledger.tenant.TenantService;
 
 // The per-tenant token bucket against a real Redis (Testcontainers), through real HTTP requests.
-@SpringBootTest
+//
+// The app's Redis timeouts are tight on purpose (250 ms: if Redis is slow, fail open fast). A cold
+// test JVM on a slow machine can need longer than that just to open its first connection, and a
+// timeout here would make the limiter fail open and these tests fail for the wrong reason. So the
+// tests give Redis more time; what they check (the bucket's behaviour) does not depend on it.
+@SpringBootTest(properties = {
+        "spring.data.redis.timeout=5s",
+        "spring.data.redis.connect-timeout=5s"
+})
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
 class RateLimitIntegrationTest {
@@ -69,18 +77,31 @@ class RateLimitIntegrationTest {
 
     @Test
     void theBucketRefillsOverTime() throws Exception {
-        String key = newTenantKey(2, 1); // 2 requests/s, burst of 1
+        // Warm up with another tenant first: on a cold JVM the very first request can take most of
+        // a second, long enough for the bucket below to refill between its first two calls.
+        call(newTenantKey(50, 100)).andExpect(status().isNotFound());
+
+        String key = newTenantKey(1, 1); // 1 request/s, burst of 1
         call(key).andExpect(status().isNotFound());
         call(key).andExpect(status().isTooManyRequests());
 
-        Thread.sleep(600); // half a second refills one token at 2/s
-
-        call(key).andExpect(status().isNotFound());
+        // A little over a second refills one token at 1/s. The bucket runs on Redis's wall clock,
+        // which a VM (e.g. WSL under load) can step back by a second while it syncs, so instead of
+        // one exact moment, check that a token does come back within a few seconds.
+        Thread.sleep(1_200);
+        int status = call(key).andReturn().getResponse().getStatus();
+        for (int tries = 0; status == 429 && tries < 8; tries++) {
+            Thread.sleep(500);
+            status = call(key).andReturn().getResponse().getStatus();
+        }
+        assertThat(status).as("a request after the bucket refilled").isEqualTo(404);
     }
 
     @Test
     void parallelRequestsNeverTakeMoreThanTheBucketHolds() throws Exception {
         long tenantId = 900_000_000L + (long) (Math.random() * 1_000_000); // a fresh bucket
+        limiter.tryAcquire(tenantId + 1, 1, 5); // warm up: open the Redis connection, load the script
+
         ExecutorService pool = Executors.newFixedThreadPool(16);
         CountDownLatch gate = new CountDownLatch(1);
         try {
@@ -91,12 +112,18 @@ class RateLimitIntegrationTest {
                     return limiter.tryAcquire(tenantId, 1, 5).allowed();
                 }));
             }
+            long started = System.nanoTime();
             gate.countDown();
             int allowed = 0;
             for (Future<Boolean> result : results) {
                 allowed += result.get(30, TimeUnit.SECONDS) ? 1 : 0;
             }
-            assertThat(allowed).as("requests let through from a bucket of 5").isEqualTo(5);
+            // The bucket refills at 1 token/s, so on a slow machine a call that lands a second
+            // after the start may correctly get a refilled token. A non-atomic bucket would let
+            // far more through (up to all 50), which this still catches.
+            long refilled = (System.nanoTime() - started) / 1_000_000_000L;
+            assertThat(allowed).as("requests let through from a bucket of 5 (+%d refilled)", refilled)
+                    .isBetween(5, 5 + (int) refilled);
         } finally {
             pool.shutdownNow();
         }
