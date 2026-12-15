@@ -212,7 +212,7 @@ The two machines give numbers of the same order, so the results are reproducible
 | Release gate, bad version | ≥ 500 violations found, rolled back in 24 s | 475 violations found, rolled back in 25 s, gate total 1 min 52 s | `scripts/release-gate.sh` on the planted bug |
 | Repair | 485 corrections in 1.3 s; open violations 0 on the next pass (≤ 5 s) | 475 corrections in 1.5 s; open violations 0 on the next pass (≤ 5 s) | `make repair` |
 | Transfer → searchable in Kibana | not measured | 12 s (17 s after 95 s without traffic) | API call, then poll Elasticsearch |
-| Push to live | to measure: push → footer shows the commit | n/a (no team Jenkins) | push → footer shows the commit |
+| Push to live | ~1 min 38 s from commit to the new version serving (webhook → tests → Trivy → push → Ansible deploy); the release gate then adds ~1.5 min of verification | n/a (no team Jenkins) | `git push`, then poll `/version` until it shows the new commit |
 | RAM, app side | | 1.8 GiB for the node with API ×2, Postgres, Redis, Vault and kube-system | `kubectl top node`, idle |
 | RAM, logging side | | Elasticsearch 1.5 GiB · Logstash 0.6 GiB · Filebeat 44 MiB | `kubectl top pods -n logging`, idle (M2) |
 | Peak RAM (whole stack under load) | minikube 7.46 GiB of 10 GiB (API ×4, Postgres, Redis, Vault, ELK), plus Jenkins ~0.75 GiB | | `docker stats` on the minikube container during `make load-hpa` |
