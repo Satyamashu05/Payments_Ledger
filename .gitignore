@@ -1,7 +1,6 @@
 # Private team notes: kept on our laptops, never in the public repository
-docs/viva.md
-Payments_Ledger_Remaining_Tasks.pdf
-SPE_Capstone_Project_Plan.pdf
+docs/
+notes/
 
 # Local secrets, in case anyone writes them to a file (all real secrets live in Vault)
 .env
