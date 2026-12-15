@@ -73,7 +73,7 @@ Docker Hub credentials from Vault → push → Ansible deploy (rolling, zero dow
 | `k8s/` | Static manifests used by the `app` role, and the k6 Job |
 | `loadtest/traffic.js` | k6 scenarios: `gate`, `hpa`, `ratelimit` |
 | `scripts/` | Release gate, traffic runner, Vault helper, admin calls, image preload |
-| `docs/demo.md`, `docs/viva.md` | Demo runbook and viva answers |
+| `docs/demo.md` | Demo runbook |
 
 ## Running it
 
